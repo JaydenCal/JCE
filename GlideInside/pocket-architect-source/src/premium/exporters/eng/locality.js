@@ -43,12 +43,10 @@ export async function fetchWideAerial(project, extent, options = {}) {
     const b = planToMga(lot.origin, { x: extent.x1, y: extent.y1 });
     const box = { minE: Math.min(a.e, b.e), maxE: Math.max(a.e, b.e), minN: Math.min(a.n, b.n), maxN: Math.max(a.n, b.n) };
     if (box.maxE - box.minE > MAX_SIDE_M || box.maxN - box.minN > MAX_SIDE_M) return null;
-    const params = new URLSearchParams({ state: lot.state, srid: String(lot.srid), origin: `${lot.origin.e},${lot.origin.n}`, bbox: `${box.minE},${box.minN},${box.maxE},${box.maxN}`, res: String(Math.max(0.25, (box.maxE - box.minE) / 3600)) });
-    const res = await fetch(`${String(CONFIG.apiBase || '/api').replace(/\/+$/, '')}/site/aerial?${params}`);
-    if (!res.ok) return null;
-    let meta = JSON.parse(decodeURIComponent(res.headers.get('x-site-meta') || '{}'));
-    let blob = await res.blob();
-    if (meta.georef && meta.georef !== 'mga') ({ blob, meta } = await (await import('../../../site/warp.js')).warpToMga(blob, meta));
+    // Through fetchAerial (NSW export with the tile mosaic fallback, 8 s before the fallback), never /api/site/aerial directly.
+    const { fetchAerial } = await import('../../../site/client.js');
+    const params = { state: lot.state, srid: String(lot.srid), origin: `${lot.origin.e},${lot.origin.n}`, bbox: `${box.minE},${box.minN},${box.maxE},${box.maxN}`, res: String(Math.max(0.25, (box.maxE - box.minE) / 3600)) };
+    const { blob, meta } = await fetchAerial(params, { fetchImpl: options.fetchImpl, timeoutMs: 25000 });
     if (!meta.bbox) return null;
     const p0 = mgaToPlan(lot.origin, meta.bbox.minE, meta.bbox.maxN);
     const p1 = mgaToPlan(lot.origin, meta.bbox.maxE, meta.bbox.minN);

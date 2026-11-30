@@ -188,11 +188,13 @@ test('lot: a response whose neighbour fetch failed is not cached, so the next lo
   assert.equal(fetchImpl.calls.length, n, 'the complete result is cached');
 });
 
-test('lot: upstream failure is a 502 SITE_UPSTREAM', async () => {
+test('lot: upstream failure is a 502 UPSTREAM', async () => {
   const { get } = mk({ fail: /NSW_Cadastre/ });
   const res = await get(`/lot?lon=${LON}&lat=${LAT}&state=NSW`);
   assert.equal(res.status, 502);
-  assert.equal((await res.json()).code, 'SITE_UPSTREAM');
+  const b = await res.json();
+  assert.equal(b.code, 'UPSTREAM');
+  assert.equal(b.message, 'The NSW map service did not answer. Try again in a minute.');
 });
 
 test('aerial: direct MGA image with georeference header, then served from cache', async () => {

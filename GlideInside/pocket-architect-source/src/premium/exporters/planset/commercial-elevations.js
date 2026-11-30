@@ -446,7 +446,7 @@ function drawSide(doc, t, d, box, scale, levels, wallRgb) {
   const compass = compassName(t.project, d.n);
   haloText(doc, `${t.tag} ${d.side.name}`, box.x0 + 4, box.y1 - 6.2, { size: 8, bold: true, halo: 0 });
   haloText(doc, `${compass} FACING   |   1:${scale} @ A3`, box.x0 + 4, box.y1 - 2.2, { size: TXT, colour: GREY, halo: 0 });
-  doc.setDrawColor(...PEN.tag); doc.setLineWidth(0.5); doc.line(box.x0 + 4, box.y1 - 4.8, box.x0 + 4 + 40, box.y1 - 4.8);
+  doc.setDrawColor(...PEN.ink); doc.setLineWidth(0.5); doc.line(box.x0 + 4, box.y1 - 4.8, box.x0 + 4 + 40, box.y1 - 4.8);
   return bounds;
 }
 

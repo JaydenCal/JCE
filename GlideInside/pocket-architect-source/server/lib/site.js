@@ -86,7 +86,13 @@ const DAY_LIMIT = 800;
 // H1 (final pre-launch report): the council and zone lookups are extras to the lot, so they get a short timeout and no retry (they used 25 s and a
 // retry, which made a new address take 25 to 50 s). A lookup that failed is never stored, so a later request tries again.
 const ENRICH_TIMEOUT_MS = 5000;
-const NEIGHBOUR_TIMEOUT_MS = 9000;
+const NEIGHBOUR_TIMEOUT_MS = 4500; // per attempt (a GET, then a form POST), inside OPTIONAL_LAYER_MS
+// Lot budget (30/11/2026 incident: a lot lookup hung for 30 s and another threw in about 86 ms). The required parcel query gets REQUIRED_CALL_MS per
+// attempt and LOT_PHASE_MS in total; every optional layer (neighbours, roads, zoning, council) then runs in parallel and is cut off at
+// OPTIONAL_LAYER_MS, so /api/site/lot always answers inside about 20 s, with warnings naming whatever is missing.
+export const REQUIRED_CALL_MS = 8000;
+export const LOT_PHASE_MS = 12000;
+export const OPTIONAL_LAYER_MS = 8000;
 export const SEARCH_MEM_MAX = 300; // per isolate LRU entries
 const NEIGHBOUR_M = 60;
 const NEIGHBOUR_MAX_M = 400;
@@ -109,6 +115,15 @@ const num = (v, name) => {
   if (v === null || v === undefined || v === '' || !Number.isFinite(n)) throw new HttpError('BAD_REQUEST', `${name} is missing or not a number.`);
   return n;
 };
+/** Race a promise against a timer. Rejects with an Error flagged timedOut; the loser is left to finish quietly (no unhandled rejection). */
+const deadline = (p, ms, what = 'upstream') => new Promise((resolve, reject) => {
+  const t = setTimeout(() => reject(Object.assign(new Error(`${what} took longer than ${ms} ms`), { timedOut: true })), ms);
+  t.unref?.(); // never keeps a Node process alive (AbortSignal.timeout is unref'd the same way)
+  Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  Promise.resolve(p).catch(() => {});
+});
+const featuresOf = (body) => (Array.isArray(body?.features) ? body.features : []);
+const cleanRing = (r) => (Array.isArray(r) ? r.filter((q) => Array.isArray(q) && Number.isFinite(Number(q[0])) && Number.isFinite(Number(q[1]))).map((q) => [Number(q[0]), Number(q[1])]) : []);
 const sqlText = (s) => String(s).replace(/'/g, "''");
 const pad2 = (n) => String(n).padStart(2, '0');
 const ddmmyyyy = (ms) => {
@@ -234,7 +249,8 @@ export function normalizeQuery(q) {
   return String(q ?? '').toUpperCase().replace(/[,.]/g, ' ').replace(/[^A-Z0-9'/\- ]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export function createSite({ store = null, fetchImpl, now = () => Date.now(), cache = null, searchMs = null } = {}) {
+export function createSite({ store = null, fetchImpl, now = () => Date.now(), cache = null, searchMs = null, budgets = null } = {}) {
+  const B = { requiredCall: REQUIRED_CALL_MS, lotPhase: LOT_PHASE_MS, optional: OPTIONAL_LAYER_MS, ...(budgets || {}) }; // tests shorten these
   const doFetch = fetchImpl || ((...a) => globalThis.fetch(...a));
   const bytesCache = cache || createCache({ now });
   const iso = () => new Date(now()).toISOString();
@@ -245,7 +261,7 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     let last = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        const res = await doFetch(full, { ...(post ? { method: 'POST', body: new URLSearchParams(params).toString() } : {}), headers: { 'user-agent': UA, accept: as === 'json' ? 'application/json' : '*/*', ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined });
+        const res = await deadline(doFetch(full, { ...(post ? { method: 'POST', body: new URLSearchParams(params).toString() } : {}), headers: { 'user-agent': UA, accept: as === 'json' ? 'application/json' : '*/*', ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined }), timeoutMs + 1000, 'upstream fetch'); // a fetch that ignores its abort signal still cannot hang the request
         if (!res.ok) {
           last = new Error(`HTTP ${res.status}`);
           if (res.status < 500 && res.status !== 429) break;
@@ -253,7 +269,7 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
         }
         if (as === 'bytes') {
           const type = res.headers.get('content-type') || '';
-          const bytes = new Uint8Array(await res.arrayBuffer());
+          const bytes = new Uint8Array(await deadline(res.arrayBuffer(), timeoutMs + 1000, 'upstream body'));
           if (/json|text/i.test(type)) {
             // ArcGIS reports many failures as HTTP 200 with a JSON or text body: keep the message for the log and treat it as a failure.
             last = new Error(`HTTP ${res.status} ${type.split(';')[0]}: ${new TextDecoder().decode(bytes.subarray(0, 300))}`);
@@ -261,7 +277,8 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
           }
           return { bytes, type };
         }
-        const body = await res.json();
+        const body = await deadline(res.json(), timeoutMs + 1000, 'upstream body');
+        if (body === null || typeof body !== 'object') { last = new Error('empty or unexpected JSON body'); continue; }
         if (body?.error) {
           const code = body.error.code;
           last = new Error(`service error ${code}: ${body.error.message || ''}`);
@@ -275,7 +292,8 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     }
     // L17: log the host and path only. The query string carries the visitor's address search text, which is personal data and stays out of the logs.
     console.warn(`[site] upstream failed ${(() => { try { const u = new URL(url); return `${u.host}${u.pathname}`; } catch { return 'upstream'; } })()}: ${String(last?.message || last).slice(0, 120).replace(/https?:\/\/\S+/g, '[url]')}`);
-    throw new HttpError('SITE_UPSTREAM', 'A government map service did not answer. Try again soon, or keep drawing without a lot.', { detail: String(last?.message || last).slice(0, 200) });
+    const timedOut = last?.name === 'TimeoutError' || last?.name === 'AbortError' || last?.timedOut === true;
+    throw new HttpError('SITE_UPSTREAM', 'A government map service did not answer. Try again soon, or keep drawing without a lot.', { detail: String(last?.message || last).slice(0, 200), timedOut });
   }
 
   async function rateLimit(request, kind) {
@@ -530,8 +548,10 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   });
 
   function parcelOf(state, f) {
-    const a = f.attributes || {};
-    const polys = ringsToPolygons(f.geometry?.rings || []);
+    if (!f || typeof f !== 'object') return null;
+    const a = f.attributes && typeof f.attributes === 'object' ? f.attributes : {};
+    const rings = Array.isArray(f.geometry?.rings) ? f.geometry.rings.map(cleanRing).filter((r) => r.length >= 4) : [];
+    const polys = ringsToPolygons(rings);
     if (!polys.length) return null;
     polys.sort((x, y) => polygonArea(y) - polygonArea(x)); // every part of a multipart lot kept, the largest first
     if (state === 'NSW') {
@@ -549,8 +569,10 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   async function lookupLotIn(state, lon, lat, srid) {
     const layer = state === 'NSW' ? SERVICES.nswLot : SERVICES.qldLot;
     const fields = state === 'NSW' ? 'lotnumber,sectionnumber,planlabel,planlotarea,lotidstring,stratumlevel,hasstratum' : 'lot,plan,lotplan,lot_area,tenure,parcel_typ,locality,shire_name';
-    const body = await upstream(`${layer}/query`, { f: 'json', ...point(lon, lat), outFields: fields, returnGeometry: 'true', outSR: String(srid) });
-    const parcels = (body.features || []).map((f) => parcelOf(state, f)).filter(Boolean).filter((p) => !p.isRoad);
+    const body = await upstream(`${layer}/query`, { f: 'json', ...point(lon, lat), outFields: fields, returnGeometry: 'true', outSR: String(srid) }, { timeoutMs: B.requiredCall, retries: 1 });
+    // An answer with no features array is the service failing (an error page, an empty body), not "no lot here".
+    if (!Array.isArray(body?.features)) throw new HttpError('SITE_UPSTREAM', 'A government map service did not answer.', { detail: 'the lot query returned no features array' });
+    const parcels = body.features.map((f) => { try { return parcelOf(state, f); } catch { return null; } }).filter(Boolean).filter((p) => !p.isRoad);
     if (!parcels.length) return null;
     // Strata and volumetric lots stack on one footprint: take the largest parcel at the point (the parent lot).
     const area = (p) => p.polys.reduce((s, q) => s + polygonArea(q), 0);
@@ -616,7 +638,7 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   }
 
   // A result with a missing part (neighbours, zoning or council failed) is never stored and never cached by the browser or edge, so the next lookup retries it.
-  const isPartialLot = (v) => (v.notes || []).some((n) => /Neighbouring lots could not be loaded|Zoning could not be looked up|Council not found/.test(n)) || v.zoningPending === true || v.councilPending === true;
+  const isPartialLot = (v) => (Array.isArray(v.warnings) && v.warnings.length > 0) || (v.notes || []).some((n) => /Neighbouring lots could not be loaded|Zoning could not be looked up|Council not found/.test(n)) || v.zoningPending === true || v.councilPending === true;
   const lotResponse = (value) => {
     const partial = isPartialLot(value);
     return json(value, 200, { 'cache-control': partial ? 'no-store' : 'public, max-age=3600' });
@@ -626,14 +648,32 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     return jsonCached(lotKey, TTL.lot, async () => {      const order = wanted ? [wanted] : lat < -29 ? ['NSW', 'QLD'] : ['QLD', 'NSW'];
       let state = null;
       let parcel = null;
+      let failure = null;
+      const phaseEnd = Date.now() + B.lotPhase;
       for (const s of order) {
-        parcel = await lookupLotIn(s, lon, lat, srid);
+        const left = phaseEnd - Date.now();
+        if (left < 500) { failure = failure || Object.assign(new Error('lot phase out of time'), { timedOut: true }); break; }
+        try {
+          parcel = await deadline(lookupLotIn(s, lon, lat, srid), left, 'lot query');
+        } catch (e) {
+          failure = e;
+          continue;
+        }
         if (parcel) {
           state = s;
           break;
         }
       }
-      if (!parcel) throw new HttpError('NOT_FOUND', 'No lot was found at that address.');
+      if (!parcel) {
+        if (failure) {
+          if (!(failure instanceof HttpError) && failure.timedOut !== true) throw failure; // our own exception: a 500 INTERNAL_ERROR with the stack logged
+          const timedOut = failure.timedOut === true || failure.extra?.timedOut === true;
+          console.error(JSON.stringify({ event: 'lot_upstream_failed', message: String(failure?.message || failure).slice(0, 200), detail: failure?.extra?.detail, stack: failure?.stack?.split('\n').slice(0, 4) }));
+          const where = (state || order[0]) === 'QLD' ? 'Queensland' : 'NSW';
+          throw new HttpError('UPSTREAM', `The ${where} map service did not answer. Try again in a minute.`, { timedOut }, timedOut ? 504 : 502);
+        }
+        throw new HttpError('NOT_FOUND', 'No lot was found at that address.');
+      }
       // One parcel supplies the area, label, outline and origin. A multipart lot keeps every part (largest first); the area is their sum.
       const parts = parcel.polys.filter((q) => polygonArea(q) > 0.5);
       const biggest = parts[0] || parcel.polys[0];
@@ -647,49 +687,72 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
       const around = { minE: lotBox.minE - nbM, minN: lotBox.minN - nbM, maxE: lotBox.maxE + nbM, maxN: lotBox.maxN + nbM };
       const layer = state === 'NSW' ? SERVICES.nswLot : SERVICES.qldLot;
       const fields = state === 'NSW' ? 'lotnumber,sectionnumber,planlabel,planlotarea,lotidstring,stratumlevel,hasstratum' : 'lot,plan,lotplan,lot_area,tenure,parcel_typ,locality,shire_name';
-      const lgaCall = state === 'NSW'
-        ? upstream(`${SERVICES.nswLga}/query`, { f: 'json', ...point(lon, lat), outFields: 'lganame', returnGeometry: 'false' }, { timeoutMs: ENRICH_TIMEOUT_MS, retries: 0 }).then((b) => b.features?.[0]?.attributes?.lganame || '')
-        : upstream(`${SERVICES.qldLga}/query`, { f: 'json', ...point(lon, lat), outFields: 'lga', returnGeometry: 'false' }, { timeoutMs: ENRICH_TIMEOUT_MS, retries: 0 }).then((b) => b.features?.[0]?.attributes?.lga || '');
-      const zoneCall = state === 'NSW'
-        ? upstream(`${SERVICES.nswZoning}/query`, { f: 'json', ...point(lon, lat), outFields: 'SYM_CODE,LAY_CLASS,EPI_NAME,LGA_NAME', returnGeometry: 'false' }, { timeoutMs: ENRICH_TIMEOUT_MS, retries: 0 }).then((b) => {
-          const a = b.features?.[0]?.attributes;
-          return a ? { code: a.SYM_CODE || '', name: a.LAY_CLASS || '', instrument: a.EPI_NAME || '' } : null;
-        })
-        : Promise.resolve(null);
-      const roadsCall = state === 'NSW'
-        ? upstream(`${SERVICES.nswRoads}/query`, { f: 'json', ...envelope({ minE: lotBox.minE - Math.min(nbM, 40), minN: lotBox.minN - Math.min(nbM, 40), maxE: lotBox.maxE + Math.min(nbM, 40), maxN: lotBox.maxN + Math.min(nbM, 40) }, srid), outFields: 'roadnamebase,roadnametype,roadnamesuffix', returnGeometry: 'true', outSR: String(srid), resultRecordCount: '40' }, { retries: 0, timeoutMs: 10000 })
-        : Promise.resolve({ features: [] });
-      // The NSW cadastre layer rejects resultRecordCount ("Failed to execute query"), so no count is sent; it returns up to its own limit. Big lots
-      // (rural) get simplified geometry so the response stays small; a failed GET is retried once as a form POST.
-      const bigLot = Math.max(lotBox.maxE - lotBox.minE + 2 * nbM, lotBox.maxN - lotBox.minN + 2 * nbM) > 600;
-      const nbParams = { f: 'json', ...envelope(around, srid), outFields: fields, returnGeometry: 'true', outSR: String(srid), ...(bigLot ? { maxAllowableOffset: nbM > 150 ? '2' : '1', geometryPrecision: '1' } : {}), ...(state === 'QLD' ? { resultRecordCount: '300' } : {}) };
-      const nbCall = upstream(`${layer}/query`, nbParams, { retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }).catch(() => upstream(`${layer}/query`, nbParams, { post: true, retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }));
+      const soft = (name, make, fallback, note) => deadline(Promise.resolve().then(make), B.optional, name).catch((e) => {
+        if (!warnings.includes(name)) warnings.push(name);
+        if (note && !notes.includes(note)) notes.push(note);
+        console.warn(`[site] lot layer ${name} skipped: ${String(e?.message || e).slice(0, 120).replace(/https?:\/\/\S+/g, '[url]')}`);
+        return fallback;
+      });
+      const warnings = [];
       const notes = [];
       const pending = { lga: false, zoning: false };
-      const [lga, zoning, roadsBody, nbBody] = await Promise.all([
-        lgaCall.catch(() => { notes.push('Council not found.'); pending.lga = true; return ''; }),
-        zoneCall.catch(() => { notes.push('Zoning could not be looked up.'); pending.zoning = true; return null; }),
-        roadsCall.catch(() => ({ features: [] })),
-        nbCall.catch(() => { notes.push('Neighbouring lots could not be loaded.'); return { features: [] }; }),
+      const nsw = state === 'NSW';
+      const q = (url, params, opts) => upstream(url, params, opts);
+      const lgaName = (b) => String(b?.features?.[0]?.attributes?.[nsw ? 'lganame' : 'lga'] ?? '').trim();
+      const zoneOf = (b) => {
+        const a = b?.features?.[0]?.attributes;
+        return a && typeof a === 'object' ? { code: String(a.SYM_CODE ?? ''), name: String(a.LAY_CLASS ?? ''), instrument: String(a.EPI_NAME ?? '') } : null;
+      };
+      const [lgaRaw, zoning, roadsBody, nbBody] = await Promise.all([
+        soft('council', async () => lgaName(await q(`${nsw ? SERVICES.nswLga : SERVICES.qldLga}/query`, { f: 'json', ...point(lon, lat), outFields: nsw ? 'lganame' : 'lga', returnGeometry: 'false' }, { timeoutMs: ENRICH_TIMEOUT_MS, retries: 0 })), '', 'Council not found.').then((v) => { if (warnings.includes('council')) pending.lga = true; return v; }),
+        nsw
+          ? soft('zoning', async () => zoneOf(await q(`${SERVICES.nswZoning}/query`, { f: 'json', ...point(lon, lat), outFields: 'SYM_CODE,LAY_CLASS,EPI_NAME,LGA_NAME', returnGeometry: 'false' }, { timeoutMs: ENRICH_TIMEOUT_MS, retries: 0 })), null, 'Zoning could not be looked up.').then((v) => { if (warnings.includes('zoning')) pending.zoning = true; return v; })
+          : Promise.resolve(null),
+        nsw
+          ? soft('roads', () => q(`${SERVICES.nswRoads}/query`, { f: 'json', ...envelope({ minE: lotBox.minE - Math.min(nbM, 40), minN: lotBox.minN - Math.min(nbM, 40), maxE: lotBox.maxE + Math.min(nbM, 40), maxN: lotBox.maxN + Math.min(nbM, 40) }, srid), outFields: 'roadnamebase,roadnametype,roadnamesuffix', returnGeometry: 'true', outSR: String(srid), resultRecordCount: '40' }, { retries: 0, timeoutMs: 6000 }), { features: [] })
+          : Promise.resolve({ features: [] }),
+        // The NSW cadastre layer rejects resultRecordCount ("Failed to execute query"), so no count is sent; it returns up to its own limit. Big lots
+        // (rural) get simplified geometry so the response stays small; a failed GET is retried once as a form POST.
+        soft('neighbours', () => {
+          const bigLot = Math.max(lotBox.maxE - lotBox.minE + 2 * nbM, lotBox.maxN - lotBox.minN + 2 * nbM) > 600;
+          const nbParams = { f: 'json', ...envelope(around, srid), outFields: fields, returnGeometry: 'true', outSR: String(srid), ...(bigLot ? { maxAllowableOffset: nbM > 150 ? '2' : '1', geometryPrecision: '1' } : {}), ...(state === 'QLD' ? { resultRecordCount: '300' } : {}) };
+          return q(`${layer}/query`, nbParams, { retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }).catch(() => q(`${layer}/query`, nbParams, { post: true, retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }));
+        }, { features: [] }, 'Neighbouring lots could not be loaded.'),
       ]);
+      const lga = lgaRaw;
       const seen = new Set([parcel.id]);
       const neighbours = [];
-      for (const f of nbBody.features || []) {
-        const p = parcelOf(state, f);
-        if (!p || seen.has(p.id)) continue;
-        seen.add(p.id);
-        const polys = p.polys.filter((q) => polygonArea(q) > 1);
-        if (!polys.length) continue;
-        const big = polys.reduce((a, b) => (polygonArea(b) > polygonArea(a) ? b : a));
-        neighbours.push({ lotNumber: p.lotNumber, planLabel: p.planLabel, lotLabel: formatLotLabel(p), areaM2: round(polygonArea(big), 1), isRoad: p.isRoad, polygons: polysRel([big], origin) });
+      try {
+        for (const f of featuresOf(nbBody)) {
+          try {
+            const p = parcelOf(state, f);
+            if (!p || seen.has(p.id)) continue;
+            seen.add(p.id);
+            const polys = p.polys.filter((q2) => polygonArea(q2) > 1);
+            if (!polys.length) continue;
+            const big = polys.reduce((x, y) => (polygonArea(y) > polygonArea(x) ? y : x));
+            neighbours.push({ lotNumber: p.lotNumber, planLabel: p.planLabel, lotLabel: formatLotLabel(p), areaM2: round(polygonArea(big), 1), isRoad: p.isRoad, polygons: polysRel([big], origin) });
+          } catch { /* one odd neighbour never costs the rest */ }
+        }
+      } catch {
+        if (!warnings.includes('neighbours')) warnings.push('neighbours');
       }
       const roads = [];
-      for (const f of roadsBody.features || []) {
-        const name = [f.attributes?.roadnamebase, f.attributes?.roadnametype, f.attributes?.roadnamesuffix].filter(Boolean).join(' ');
-        for (const path of f.geometry?.paths || []) roads.push({ name, points: path.map(([e, n]) => [round(e - origin.e, 2), round(n - origin.n, 2)]) });
+      try {
+        for (const f of featuresOf(roadsBody)) {
+          try {
+            const name = [f?.attributes?.roadnamebase, f?.attributes?.roadnametype, f?.attributes?.roadnamesuffix].filter(Boolean).join(' ');
+            for (const path of Array.isArray(f?.geometry?.paths) ? f.geometry.paths : []) {
+              const pts = cleanRing(path);
+              if (pts.length >= 2) roads.push({ name, points: pts.map(([e, n]) => [round(e - origin.e, 2), round(n - origin.n, 2)]) });
+            }
+          } catch { /* skip this road */ }
+        }
+      } catch {
+        if (!warnings.includes('roads')) warnings.push('roads');
       }
       const usedParts = parts.length ? parts : [biggest];
-      const area = round(usedParts.reduce((t, q) => t + polygonArea(q), 0), 1);
+      const area = round(usedParts.reduce((t, q2) => t + polygonArea(q2), 0), 1);
       return {
         state,
         srid,
@@ -715,6 +778,7 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
           ? 'Queensland planning schemes are made by each council, so the zone is not looked up here. Check the zoning with the local council.'
           : zoning ? null : 'No land zone was found for this lot.',
         notes,
+        warnings,
         ...(pending.zoning || pending.lga ? { zoningPending: pending.zoning, councilPending: pending.lga } : {}),
         attribution: state === 'QLD' ? QLD_CADASTRE_ATTR : NSW_CADASTRE_ATTR,
         retrieved: iso(),

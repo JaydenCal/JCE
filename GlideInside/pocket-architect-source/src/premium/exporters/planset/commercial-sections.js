@@ -416,7 +416,7 @@ function drawOne(doc, t, model, plane, letter, box, scale, levels, keyPlan) {
   // Title and key plan
   haloText(doc, `SECTION ${letter}-${letter}`, box.x0 + 4, box.y1 - 6.2, { size: 8, bold: true, halo: 0 });
   haloText(doc, `${t.tag} ${clean(t.short)}   |   1:${scale} @ A3`, box.x0 + 4, box.y1 - 2.2, { size: TXT, colour: GREY, halo: 0 });
-  doc.setDrawColor(...PEN.tag); doc.setLineWidth(0.5); doc.line(box.x0 + 4, box.y1 - 4.8, box.x0 + 44, box.y1 - 4.8);
+  doc.setDrawColor(...PEN.ink); doc.setLineWidth(0.5); doc.line(box.x0 + 4, box.y1 - 4.8, box.x0 + 44, box.y1 - 4.8);
   keyPlan(doc, t, plane, letter, { x: box.x0 + 90, y: box.y1 - 14, w: 26, h: 12 });
   return bounds;
 }

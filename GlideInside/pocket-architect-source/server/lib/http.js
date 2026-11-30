@@ -22,6 +22,7 @@ export const ERROR_STATUS = {
   // Site lookup (server/lib/site.js).
   UNSUPPORTED_AREA: 422,
   SITE_UPSTREAM: 502,
+  UPSTREAM: 502, // the required lot query failed upstream (504 when it timed out)
   ENQUIRY_NOT_CONFIGURED: 503,
   EMAIL_FAILED: 502,
   // Builder and client portal (docs/PORTAL_API.md 1).

@@ -353,7 +353,7 @@ export function drawCallouts(doc, placed) {
 }
 
 // View title -------------------------------------------------------------------------------------------------------------------
-/** "SITE PLAN" in bold with a red underline and "1:200 @ A3" beside it. Returns the box it occupies. */
+/** "SITE PLAN" in bold with a black underline and "1:200 @ A3" beside it. Returns the box it occupies. */
 export function viewTitle(doc, x, y, title, scaleLabel, { size = 11 } = {}) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(size);
@@ -361,7 +361,7 @@ export function viewTitle(doc, x, y, title, scaleLabel, { size = 11 } = {}) {
   const t = clean(title).toUpperCase();
   doc.text(t, x, y);
   const w = doc.getTextWidth(t);
-  doc.setDrawColor(...PEN.tag);
+  doc.setDrawColor(...PEN.ink);
   doc.setLineWidth(0.7);
   doc.line(x, y + 1.3, x + w, y + 1.3);
   let right = x + w;

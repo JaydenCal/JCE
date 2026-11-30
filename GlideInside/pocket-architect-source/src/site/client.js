@@ -24,27 +24,31 @@ export async function getJson(path, params, { signal, fetchImpl = globalThis.fet
     if (e?.name === 'AbortError') throw e;
     throw new SiteError('The address lookup could not be reached. Check your connection. You can keep drawing without a lot.', 'NETWORK');
   }
-  return readJson(res);
+  return readJson(res, path);
 }
 
-async function readJson(res) {
+async function readJson(res, path = 'lot') {
   let body = null;
   try {
     body = await res.json();
   } catch {
     /* not JSON */
   }
-  if (!res.ok) throw new SiteError(friendly(body, res.status), body?.code || `HTTP_${res.status}`, res.status);
+  if (!res.ok) throw new SiteError(friendly(body, res.status, path), body?.code || `HTTP_${res.status}`, res.status);
   return body;
 }
 
-export const GOV_DOWN_TEXT = 'The government map service is not responding. Try again soon, or keep drawing without a lot.';
+// Only an UPSTREAM answer (the server reached the map service and it failed) may blame the government. Anything else that goes wrong
+// (our own exception, a gateway error, our own timeout) says Glide Inside could not load the lot.
+export const GOV_DOWN_TEXT = 'The NSW map service did not answer. Try again in a minute.';
+export const OWN_FAIL_TEXT = 'Glide Inside could not load this lot. Try again, or try a nearby address.';
 
-function friendly(body, status) {
+function friendly(body, status, path = 'lot') {
   if (body?.code === 'UNSUPPORTED_AREA') return 'That address is outside NSW and Queensland. Site lookup only covers those two states. You can still draw without a lot.';
   if (body?.code === 'NOT_FOUND') return 'No lot was found at that address. Try a nearby address, or keep drawing without a lot.';
   if (body?.code === 'RATE_LIMITED' || status === 429) return 'Too many lookups just now. Wait a minute and try again.';
-  if (status >= 500) return GOV_DOWN_TEXT;
+  if (body?.code === 'UPSTREAM' || body?.code === 'SITE_UPSTREAM') return /map service did not answer/i.test(body?.message || '') ? body.message : GOV_DOWN_TEXT;
+  if (status >= 500) return path === 'search' ? 'The address search is not responding right now. Try again in a moment.' : OWN_FAIL_TEXT;
   return body?.message || 'The lookup failed. You can keep drawing without a lot.';
 }
 
@@ -56,7 +60,7 @@ export const RATE_RETRY_MS = 2500; // a 429 waits a little longer before its one
 export const BUSY_MESSAGE = 'Busy, trying again';
 
 // A failure worth one more try: the network, a timeout or a 5xx. Never a 4xx, a rate limit or the user's own abort.
-export const isRetryable = (e) => e?.name !== 'AbortError' && (e?.code === 'NETWORK' || e?.code === 'TIMEOUT' || e?.code === 'SLOW' || /^HTTP_5\d\d$/.test(e?.code || '') || e?.code === 'SITE_UPSTREAM');
+export const isRetryable = (e) => e?.name !== 'AbortError' && (e?.code === 'NETWORK' || e?.code === 'TIMEOUT' || e?.code === 'SLOW' || /^HTTP_5\d\d$/.test(e?.code || '') || e?.code === 'SITE_UPSTREAM' || e?.code === 'UPSTREAM' || e?.code === 'INTERNAL_ERROR');
 
 // Sleep that ends early (rejecting with an AbortError) when the caller's signal aborts.
 function wait(ms, signal, sleepImpl = sleep) {
@@ -133,7 +137,7 @@ export async function searchAddresses(q, opts = {}) {
 
 /** The lot lookup with one retry after about 1.5 s on a 5xx, timeout or network failure (onRetry shows "Busy, trying again"). */
 export async function getLot(params, { signal, fetchImpl, onRetry, retryDelayMs = RETRY_DELAY_MS, sleepImpl, timeoutMs = LOT_TIMEOUT_MS } = {}) {
-  const once = () => getJsonTimed('lot', params, { signal, fetchImpl, timeoutMs, timeoutText: GOV_DOWN_TEXT });
+  const once = () => getJsonTimed('lot', params, { signal, fetchImpl, timeoutMs, timeoutText: OWN_FAIL_TEXT });
   try {
     return await once();
   } catch (e) {
@@ -336,7 +340,8 @@ export async function fetchSite(selection, { fetchImpl, signal, onStep, deferCon
 
 // NSW only: when the dynamic export fails or takes longer than EXPORT_SLOW_MS the aerial is built from NSW's cached tiles instead (same imagery).
 // After a slow or failed export the export is skipped for EXPORT_DOWN_MS so the inner and wide pictures do not each wait the full time.
-export const EXPORT_SLOW_MS = 12000;
+// 8 s (was 12 s): NSW /export took 22 s to over 25 s on 30/11/2026. The tile mosaic answers in about 1 to 3 s, so the fallback starts well before the export would time out.
+export const EXPORT_SLOW_MS = 8000;
 export const EXPORT_DOWN_MS = 120000;
 let exportDownUntil = 0;
 /** On a phone the picture is asked for at no more than 2048 px a side (the service lowers its own pixel count to fit); elsewhere the request is unchanged. */

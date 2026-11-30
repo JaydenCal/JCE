@@ -278,6 +278,48 @@ test('fetchAerial: a fast export is unchanged (no tile calls); the caller\'s abo
   const fail = async (url) => { q.push(String(url)); return new Response(JSON.stringify({ message: 'down' }), { status: 502 }); };
   await assert.rejects(fetchAerial({ ...params, state: 'QLD' }, { fetchImpl: fail }), /down/);
   assert.equal(q.length, 1);
-  assert.ok(EXPORT_SLOW_MS >= 10000 && EXPORT_SLOW_MS <= 15000);
+  assert.ok(EXPORT_SLOW_MS >= 5000 && EXPORT_SLOW_MS <= 8000);
   resetExportBreaker();
+});
+
+// ---- 30/11/2026: the NSW export took 22 s to over 25 s; the tile fallback must start well before that, for the inner and the wide aerial ----
+import { mock } from 'node:test';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+test('EXPORT_SLOW_MS is 8000 or less, so the tile fallback starts long before a 22 s export would answer', () => {
+  assert.ok(EXPORT_SLOW_MS <= 8000, `EXPORT_SLOW_MS ${EXPORT_SLOW_MS}`);
+});
+
+for (const [label, timeoutMs, expectAtMs] of [['inner aerial (25 s budget)', 25000, 8000], ['wide aerial (15 s budget)', 15000, 6750]]) {
+  test(`fetchAerial default timing, ${label}: a hanging export falls back to tiles at ${expectAtMs} ms, with the export never given 12 s`, async () => {
+    resetExportBreaker();
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    try {
+      const body = planBody();
+      let abortedAt = null;
+      const t0 = Date.now();
+      const f = (url, init) => {
+        const u = String(url);
+        if (u.includes('/site/aerial?')) return new Promise((_, rej) => init.signal.addEventListener('abort', () => { abortedAt = Date.now() - t0; rej(Object.assign(new Error('aborted'), { name: 'AbortError' })); }));
+        if (u.includes('aerial-tiles')) return Promise.resolve(jsonRes(body));
+        return Promise.resolve(new Response(new Uint8Array(10), { status: 200 }));
+      };
+      const p = fetchAerial(params, { fetchImpl: f, timeoutMs, tileOpts: tileOpts() });
+      for (let i = 0; i < 60 && abortedAt === null; i++) { mock.timers.tick(250); await Promise.resolve(); }
+      assert.ok(abortedAt !== null && abortedAt <= expectAtMs + 250, `export aborted at ${abortedAt} ms`);
+      const out = await p;
+      assert.equal(out.meta.georef, 'mga');
+    } finally {
+      mock.timers.reset();
+      resetExportBreaker();
+    }
+  });
+}
+
+test('every code path that loads a real lot goes through fetchAerial: only client.js (fetchAerialExport) and tile-mosaic.js call the aerial endpoints', () => {
+  const hits = [];
+  const walk = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walk(p); else if (/\.(js|mjs)$/.test(n) && /site\/aerial\?|site\/aerial`|\/aerial\?\$\{/.test(readFileSync(p, 'utf8'))) hits.push(p.replace(/^.*\/src\//, 'src/')); } };
+  walk(new URL('../src', import.meta.url).pathname);
+  assert.deepEqual(hits.sort(), ['src/site/client.js'], `direct /site/aerial callers: ${hits.join(', ')}`);
 });

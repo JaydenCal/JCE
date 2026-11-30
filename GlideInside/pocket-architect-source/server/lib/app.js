@@ -791,7 +791,8 @@ export function createApp({ store, env = {}, fetchImpl, now = () => Date.now(), 
       return withSecurityHeaders(res);
     } catch (e) {
       if (e instanceof HttpError) return errorResponse(e, cors);
-      console.error(JSON.stringify({ event: 'unhandled_error', message: e?.message, stack: e?.stack?.split('\n').slice(0, 4) }));
+      console.error(JSON.stringify({ event: 'unhandled_error', path: (() => { try { return new URL(request.url).pathname; } catch { return ''; } })(), message: e?.message, stack: e?.stack?.split('\n').slice(0, 6) }));
+      console.error(e?.stack || e);
       return errorResponse(new HttpError('INTERNAL_ERROR', 'Something went wrong on the server. Try again.'), cors);
     }
   }

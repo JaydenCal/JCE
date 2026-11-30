@@ -112,7 +112,7 @@ export const SEARCH_BUSY_TEXT = 'The address search is busy. Try again in a mome
 export function isBusyFailure(e) {
   if (!e || e.name === 'AbortError') return false;
   if (e.status === 429 || e.status >= 500) return true;
-  return e.code === 'RATE_LIMITED' || e.code === 'NETWORK' || e.code === 'TIMEOUT' || e.code === 'SITE_UPSTREAM' || /^HTTP_(429|5\d\d)$/.test(e.code || '') || e.rateLimited === true;
+  return e.code === 'RATE_LIMITED' || e.code === 'NETWORK' || e.code === 'TIMEOUT' || e.code === 'SITE_UPSTREAM' || e.code === 'UPSTREAM' || /^HTTP_(429|5\d\d)$/.test(e.code || '') || e.rateLimited === true;
 }
 
 /**

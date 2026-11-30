@@ -135,7 +135,7 @@ export function drawUpperPlans(doc, model, t, levels) {
     haloText(doc, `FFL ${rlText(ffl)}${assumed ? ' (ASSUMED)' : ''}`, bx.minX, bx.minY - 2.6, { size: 6.4, bold: true, colour: PEN.dim, halo: 0.9 });
     haloText(doc, `${t.tag} ${String(p.f.name).toUpperCase()} FLOOR PLAN`, box.x0 + 3, box.y1 - 6, { size: 8, bold: true, halo: 0 });
     haloText(doc, `1:${ds} @ A3`, box.x0 + 3, box.y1 - 2, { size: TXT, colour: PEN.grey, halo: 0 });
-    doc.setDrawColor(...PEN.tag); doc.setLineWidth(0.5); doc.line(box.x0 + 3, box.y1 - 4.4, box.x0 + 40, box.y1 - 4.4);
+    doc.setDrawColor(...PEN.ink); doc.setLineWidth(0.5); doc.line(box.x0 + 3, box.y1 - 4.4, box.x0 + 40, box.y1 - 4.4);
     bounds.push({ x0: bx.minX - 4, y0: bx.minY - 4, x1: bx.maxX + 10, y1: bx.maxY + 8 });
   });
   // One scale bar and north point for the sheet

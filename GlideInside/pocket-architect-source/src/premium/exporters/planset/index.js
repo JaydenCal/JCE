@@ -104,6 +104,23 @@ const noScaleText = (t) => (typeof t === 'string' ? t.replace(/Scale 1:\d+ @ A3\
 /** The cladding line of an outbuilding's elevation notes. */
 const cladNote = (t) => { const f = t?.building?.def?.wallFinish ? t.building.def.wallFinish(t.params) : null; return f ? `Wall cladding: ${f.name}.` : ''; };
 
+// Owner rule (30/11/2026): every note, label, level and RL tag, dimension string, caption, legend and title block text in a plan set is black, and so are the
+// dimension lines, arrows, leaders and the concept stamp box. Meaningful linework (red lot boundary, setback lines, the aerial) keeps its colour, as do hatches and fills.
+// Every sheet draws through this wrapper, so a text colour set anywhere in the sheet code (including the shared eng kit) comes out black.
+export const BLACK_TEXT = [0, 0, 0];
+const ANNOTATION_RGB = [[0, 112, 140] /* PEN.dim */, [11, 122, 133] /* teal level and dimension leaders */, [20, 48, 74] /* navy */, [184, 26, 26] /* concept stamp border */];
+const isAnnotation = (a) => a.length >= 3 && ANNOTATION_RGB.some((c) => c[0] === a[0] && c[1] === a[1] && c[2] === a[2]);
+export function blackInk(doc) {
+  return new Proxy(doc, {
+    get(t, prop) {
+      if (prop === 'setTextColor') return () => t.setTextColor(0, 0, 0);
+      if (prop === 'setDrawColor' || prop === 'setFillColor') return (...a) => t[prop](...(isAnnotation(a) ? BLACK_TEXT : a));
+      const v = t[prop];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+}
+
 function withoutScales(JsPDF) {
   function PreviewPDF(...args) {
     const doc = new JsPDF(...args);
@@ -182,7 +199,7 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
   const raw = new JsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
   raw.giStampMargin = true; // the trial or sample stamp line goes in the sheet margin below the border, clear of the notes and the strip (watermark.js)
   raw.setProperties({ title: `${ascii(title)} concept plan set`, subject: 'Concept design plans, to be checked by a suitably qualified person', author: bld?.name || ENTITY, creator: bld ? `${bld.name || 'Builder'} plan set` : shed ? 'Glide Inside outbuilding plans' : commercial ? 'Glide Inside commercial layout' : 'Glide Inside lot viewer' });
-  const doc = withSuperscripts(cleanedDoc(raw));
+  const doc = blackInk(withSuperscripts(cleanedDoc(raw)));
   // House elevations and sections (A200, A300, A301): one pass over the 3D model, the sheet scales follow what fits.
   const viewArea = { x0: AREA.x0 + 2, y0: AREA.y0 + 2, x1: AREA.x1 - 2, y1: AREA.y1 - 8 };
   let tris = [];

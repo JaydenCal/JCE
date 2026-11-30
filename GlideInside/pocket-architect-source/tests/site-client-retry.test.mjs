@@ -125,17 +125,31 @@ test('jsPDF loader uses the sibling file URL the page sets (window.__PS_JSPDF__)
   }
 });
 
-import { GOV_DOWN_TEXT } from '../src/site/client.js';
-test('lot: a request that never answers times out, is retried once, then shows the same final message as a 500', async () => {
+import { GOV_DOWN_TEXT, OWN_FAIL_TEXT } from '../src/site/client.js';
+test('lot: a request that never answers times out, is retried once, then shows the same final message as a 500 (ours, not the government)', async () => {
   let calls = 0;
   const hang = (url, { signal }) => { calls++; return new Promise((_, rej) => signal.addEventListener('abort', () => rej(Object.assign(new Error('a'), { name: 'AbortError' })))); };
   const { sleepImpl } = fastSleep();
   let busy = 0;
-  await assert.rejects(getLot({ lon: 1, lat: 2 }, { fetchImpl: hang, sleepImpl, timeoutMs: 20, onRetry: () => busy++ }), (e) => e.message === GOV_DOWN_TEXT && e.code === 'TIMEOUT');
+  await assert.rejects(getLot({ lon: 1, lat: 2 }, { fetchImpl: hang, sleepImpl, timeoutMs: 20, onRetry: () => busy++ }), (e) => e.message === OWN_FAIL_TEXT && e.code === 'TIMEOUT');
   assert.equal(calls, 2);
   assert.equal(busy, 1);
   const five = seq(status(500), status(500));
-  await assert.rejects(getLot({ lon: 1, lat: 2 }, { fetchImpl: five.f, sleepImpl }), (e) => e.message === GOV_DOWN_TEXT);
+  await assert.rejects(getLot({ lon: 1, lat: 2 }, { fetchImpl: five.f, sleepImpl }), (e) => e.message === OWN_FAIL_TEXT);
   const gw = seq(status(504), status(504));
-  await assert.rejects(getLot({ lon: 1, lat: 2 }, { fetchImpl: gw.f, sleepImpl }), (e) => e.message === GOV_DOWN_TEXT);
+  await assert.rejects(getLot({ lon: 1, lat: 2 }, { fetchImpl: gw.f, sleepImpl }), (e) => e.message === OWN_FAIL_TEXT);
+});
+
+test('lot messages: only an UPSTREAM answer blames the government; our own failures say Glide Inside could not load the lot', async () => {
+  const { sleepImpl } = fastSleep();
+  const body = (code, message, st) => async () => new Response(JSON.stringify({ code, message }), { status: st, headers: { 'content-type': 'application/json' } });
+  const up = await getLot({ lon: 1, lat: 2 }, { fetchImpl: body('UPSTREAM', 'The NSW map service did not answer. Try again in a minute.', 502), sleepImpl }).catch((e) => e);
+  assert.equal(up.message, 'The NSW map service did not answer. Try again in a minute.');
+  assert.equal(up.code, 'UPSTREAM');
+  const own = await getLot({ lon: 1, lat: 2 }, { fetchImpl: body('INTERNAL_ERROR', 'Something went wrong on the server. Try again.', 500), sleepImpl }).catch((e) => e);
+  assert.equal(own.message, 'Glide Inside could not load this lot. Try again, or try a nearby address.');
+  assert.doesNotMatch(own.message, /government|map service/i);
+  const html = await getLot({ lon: 1, lat: 2 }, { fetchImpl: async () => new Response('<html>bad gateway</html>', { status: 502 }), sleepImpl }).catch((e) => e);
+  assert.equal(html.message, OWN_FAIL_TEXT);
+  assert.doesNotMatch(GOV_DOWN_TEXT, /government/i);
 });
