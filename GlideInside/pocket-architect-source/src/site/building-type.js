@@ -36,7 +36,8 @@ export function limitZoneMatch(limit, { zone, zoneName, state }) {
     if (/^rural zones/.test(t)) { if (/^RU/.test(code) || /rural/.test(name)) return { specific: true, assumed: false }; continue; }
     if (name) { if (name.includes(t) || t.includes(name)) return { specific: true, assumed: false }; continue; }
     // zone not known (Queensland lots carry no zone): a residential named zone is assumed, and the result says so
-    if (state === 'QLD' && /residential|living|township|choice|character/.test(t)) return { specific: true, assumed: true };
+    // (a rural or rural residential rule is not assumed: the urban residential rule, or the default, is used instead)
+    if (state === 'QLD' && /residential|living|township|choice|character/.test(t) && !/rural/.test(t)) return { specific: true, assumed: true };
   }
   return generic ? { specific: false, assumed: false } : null;
 }
@@ -86,19 +87,24 @@ export function pickLimits(typeRules, input = {}) {
       if (!zm || !condOk(l.conditions, area)) continue;
       cands.push({ l, zm });
     }
-    cands.sort((a, b) => (b.l.council !== 'STATE') - (a.l.council !== 'STATE') || (b.zm.specific - a.zm.specific) || (RANK[b.l.status] || 0) - (RANK[a.l.status] || 0));
+    // a tighter lot size band wins over a wider one (Moreton Bay 55 m2 from 800 m2 over 45 m2 from 450 m2)
+    cands.sort((a, b) => (b.l.council !== 'STATE') - (a.l.council !== 'STATE') || (b.zm.specific - a.zm.specific) || (RANK[b.l.status] || 0) - (RANK[a.l.status] || 0)
+      || ((b.l.conditions && b.l.conditions.lotAreaMinM2) || 0) - ((a.l.conditions && a.l.conditions.lotAreaMinM2) || 0));
     return cands[0] || null;
   };
   const out = { buildingType: bt, state, popups: [], flagged: false, floorAreaMaxM2: null, floorAreaDefault: false, advisoryFloorArea: false, separationM: DEFAULT_SEPARATION_M, separationDefault: true };
   const addPopup = (id, text) => { if (!out.popups.some((p) => p.id === id)) out.popups.push({ id, text }); };
   const used = [];
 
-  const fa = pick('floorAreaMaxM2');
+  let fa = pick('floorAreaMaxM2');
+  // a percentage only rule (Cook, 50 percent of the house) needs the main house floor area; without it the default cap is used
+  if (fa && !isNum(fa.l.limit) && !(fa.l.percentOfPrincipal != null && isNum(input.principalFloorAreaM2))) fa = null;
   if (fa) {
     const pct = fa.l.percentOfPrincipal ?? null;
     const principal = isNum(input.principalFloorAreaM2) ? input.principalFloorAreaM2 : null;
-    out.floorAreaMaxM2 = pct != null && principal != null ? Math.max(fa.l.limit, Math.round((principal * pct) / 100 * 10) / 10) : fa.l.limit;
-    out.floorAreaBaseM2 = fa.l.limit;
+    const pctM2 = pct != null && principal != null ? Math.round((principal * pct) / 100 * 10) / 10 : null;
+    out.floorAreaMaxM2 = isNum(fa.l.limit) ? (pctM2 != null ? Math.max(fa.l.limit, pctM2) : fa.l.limit) : pctM2;
+    out.floorAreaBaseM2 = isNum(fa.l.limit) ? fa.l.limit : pctM2;
     out.floorAreaPercentOfPrincipal = pct;
     out.floorAreaRule = fa.l;
     out.floorAreaAssumedZone = fa.zm.assumed;
@@ -109,18 +115,20 @@ export function pickLimits(typeRules, input = {}) {
     out.floorAreaDefault = true;
     addPopup('default-cap', `No confirmed council figure for this lot. A default floor area limit of ${out.floorAreaMaxM2} m2 is used. Check with council.`);
   }
+  const assumedUsed = [];
+  if (fa && fa.zm.assumed) assumedUsed.push(fa.l);
   const dist = pick('maxDistanceFromHouseM');
-  if (dist) { out.maxDistanceFromHouseM = dist.l.limit; out.distanceRule = dist.l; used.push(dist.l); }
+  if (dist) { out.maxDistanceFromHouseM = dist.l.limit; out.distanceRule = dist.l; used.push(dist.l); if (dist.zm.assumed) assumedUsed.push(dist.l); }
   const lotMin = pick('lotAreaMinM2');
-  if (lotMin) { out.lotAreaMinM2 = lotMin.l.limit; out.lotRule = lotMin.l; used.push(lotMin.l); }
+  if (lotMin) { out.lotAreaMinM2 = lotMin.l.limit; out.lotRule = lotMin.l; used.push(lotMin.l); if (lotMin.zm.assumed) assumedUsed.push(lotMin.l); }
   const ft = pick('fastTrackLotAreaMinM2');
   if (ft) { out.fastTrackLotAreaMinM2 = ft.l.limit; out.fastTrackRule = ft.l; }
   const ht = pick('heightMaxM');
-  if (ht) { out.heightMaxM = ht.l.limit; out.heightRule = ht.l; out.advisoryHeight = !!ht.l.advisory; used.push(ht.l); }
+  if (ht) { out.heightMaxM = ht.l.limit; out.heightRule = ht.l; out.advisoryHeight = !!ht.l.advisory; used.push(ht.l); if (ht.zm.assumed) assumedUsed.push(ht.l); }
 
   // Secondary and unverified values are used, with the popup
   if (used.some((l) => l.status === 'secondary' || l.status === 'unverified')) { out.flagged = true; addPopup('guidance', GUIDANCE_POPUP); }
-  if (out.floorAreaAssumedZone) out.zoneAssumed = true;
+  if (out.floorAreaAssumedZone || assumedUsed.length) out.zoneAssumed = true;
   if (out.floorAreaDefault) out.flagged = true;
   // NSW lot under 450 m2 with a granny flat: allowed, no fast track
   if (bt === 'secondary_dwelling' && state === 'NSW' && area != null && area < (out.fastTrackLotAreaMinM2 || 450)) { out.under450 = true; addPopup('under-450', UNDER_450_POPUP); }
@@ -150,6 +158,7 @@ const councilWord = (slug) => String(slug || '').replace(/-council$/, '').split(
 const fmtNum = (v) => (Math.round(v * 10) / 10).toString();
 
 /** The rule source line for the site analysis sheet: the council DCP and clause, or the SEPP, or the QDC. */
+export const ZONE_ASSUMED_TEXT = 'The zone is not known for this lot, so the residential zone rule is used.';
 export function limitSourceText(limits) {
   if (!limits) return '';
   const parts = [];
@@ -157,6 +166,8 @@ export function limitSourceText(limits) {
   else if (limits.floorAreaDefault) parts.push(`Floor area: default ${limits.floorAreaMaxM2} m2 (no confirmed council figure)`);
   if (limits.distanceRule) parts.push(`Distance from the house: ${sourceText(limits.distanceRule)}`);
   if (limits.lotRule) parts.push(`Lot size: ${sourceText(limits.lotRule)}`);
+  if (limits.heightRule) parts.push(`Height: ${sourceText(limits.heightRule)}`);
+  if (limits.zoneAssumed) parts.push(ZONE_ASSUMED_TEXT.replace(/\.$/, ''));
   return parts.join('. ');
 }
 

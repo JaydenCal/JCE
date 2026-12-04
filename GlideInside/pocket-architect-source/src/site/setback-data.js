@@ -54,7 +54,8 @@ export async function loadRuleSet(lot, { fetchImpl = null, base = null, building
   const state = String((lot && lot.state) || '').toUpperCase();
   // Granny flat and shed limits (and the QLD council index). Optional: a lot with no type rules still gets its setbacks.
   let typeRules = null;
-  if (buildingType && buildingType !== 'dwelling') {
+  // Queensland always loads them: the council alternative provisions for dwellings are in the same file (qldRules)
+  if ((buildingType && buildingType !== 'dwelling') || state === 'QLD') {
     try { typeRules = await getJson(`${root}type-rules.json`, fetchImpl); } catch { typeRules = null; }
   }
   if (!lot || (state !== 'NSW' && state !== 'QLD')) return { councils: [], fallbacks, typeRules };
@@ -63,7 +64,9 @@ export async function loadRuleSet(lot, { fetchImpl = null, base = null, building
     const councils = [];
     if (typeRules && typeRules.index && Array.isArray(typeRules.index.QLD)) {
       const hit = findCouncil(typeRules.index.QLD.map((c) => ({ ...c })), lot.lga);
-      if (hit) councils.push({ lga_slug: hit.lga_slug, council: hit.council, status: 'ready', rules: (typeRules.qldRules && typeRules.qldRules[hit.lga_slug]) || [], dcp: hit.scheme ? `${hit.scheme}${hit.schemeVersion ? ` ${hit.schemeVersion}` : ''}` : null });
+      const rules = (hit && typeRules.qldRules && typeRules.qldRules[hit.lga_slug]) || [];
+      // a house on a council with no alternative provisions gets no council entry: the State default (QDC) applies on its own
+      if (hit && (buildingType !== 'dwelling' || rules.length)) councils.push({ lga_slug: hit.lga_slug, council: hit.council, status: 'ready', rules, dcp: hit.scheme ? `${hit.scheme}${hit.schemeVersion ? ` ${hit.schemeVersion}` : ''}` : null });
     }
     return { councils, fallbacks, typeRules };
   }

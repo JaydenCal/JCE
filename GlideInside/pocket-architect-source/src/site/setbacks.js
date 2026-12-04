@@ -2,7 +2,9 @@
 //
 // Data shape: see setbacks-data/setback-rules.schema.json. One council file = { lga_slug, status, rules: [...] }.
 // Fallback chain (owner decision 11/11/2026): council DCP rule for the zone -> Codes SEPP Inland Code (NSW councils
-// with fallbackSet "NSW_INLAND") or Housing Code (other NSW) or QDC MP1.1 (QLD, lots up to 450 m2) -> null.
+// with fallbackSet "NSW_INLAND") or Housing Code (other NSW) or QDC MP1.1 (QLD, lots under 450 m2) / QDC MP1.2 (QLD, lots 450 m2 and over) -> null.
+// QLD: the council's alternative provisions (type-rules.json qldRules, by zone; "*" = the residential zone rule, used where the zone is not known) are tried first,
+// slot by slot, then the State default.
 // All 69 inland LGAs of Codes SEPP cl 3D.1(4) carry fallbackSet "NSW_INLAND" (merge_research.py INLAND_LGAS). Every result carries `basis` ("Council DCP" | "Codes SEPP Housing Code (complying development pathway; exclusions such as bushfire, flood and heritage apply)" | "QDC MP1.1 (default; council planning scheme or the Queensland Housing Code may vary)") and a source.
 //
 // Rule slot values (front, secondaryFront, side, rear, garage) are { minM, basis, note, rangeM, formula,
@@ -12,6 +14,7 @@
 // QDC MP1.1 Table A1); it is matched against input.streetType and is undecided (no value) when that is not supplied.
 
 export const BASIS_LABELS = Object.freeze({ council: 'Council DCP', NSW: 'Codes SEPP Housing Code (complying development pathway; exclusions such as bushfire, flood and heritage apply)', QLD: 'QDC MP1.1 (default; council planning scheme or the Queensland Housing Code may vary)',
+  QLD_council: 'Council planning scheme (alternative provisions to the QDC)',
   NSW_INLAND: 'Codes SEPP Inland Code (complying development pathway; exclusions such as bushfire, flood and heritage apply)' });
 const SLOTS = ['front', 'secondaryFront', 'side', 'rear', 'garage'];
 import { plainDeep } from './plain-text.js';
@@ -31,7 +34,7 @@ export function zoneMatches(ruleZones, zone, zoneName) {
       if (!isNonResidentialZone(z, zoneName)) any = true;
     } else if (rz.endsWith('*')) {
       if (z.startsWith(rz.slice(0, -1))) { any = true; explicit = true; }
-    } else if (norm(rz) === z) { any = true; explicit = true; }
+    } else if (norm(rz) === z || (zoneName && norm(rz) === norm(zoneName))) { any = true; explicit = true; }
   }
   return any ? { explicit } : null;
 }
@@ -207,6 +210,7 @@ function resolveSlot(rules, slot, input, zone, use, typeOnly = false) {
     edition: ctrl.rule.edition || null,
     sourceUrl: ctrl.rule.sourceUrl || null,
     derived: v.derived || null,
+    basisText: ctrl.rule.basisText || null,
     flag: chosen.some((e) => e.rule.flag === 'check_with_council') ? 'check_with_council' : null,
     flagReason: (chosen.find((e) => e.rule.flag === 'check_with_council') || { rule: {} }).rule.flagReason || null,
   };
@@ -256,7 +260,7 @@ function pickFrom(rules, input, basisLabel, dcpName, typeOnly = false) {
   for (const s of SLOTS) {
     const v = res[s];
     if (!v || (s === 'secondaryFront' && input.cornerLot !== true)) { picked[s] = null; continue; }
-    picked[s] = { ...v, basis: basisLabel, dcp: v.dcp || dcpName || null };
+    picked[s] = { ...v, basis: v.basisText || basisLabel, dcp: v.dcp || dcpName || null };
   }
   return { picked, missing, reasons };
 }
@@ -360,7 +364,8 @@ function pickDetailedBase(rulesForCouncil, input, options = {}) {
   const council = rulesForCouncil && Array.isArray(rulesForCouncil.rules) ? rulesForCouncil : null;
   const chain = [];
   if (state === 'QLD') {
-    // owner decision 11/11/2026: QLD uses the QDC default for every council at launch (no planning scheme lookups yet)
+    // QLD: council alternative provisions (qldRules) are tried slot by slot, then the State default (QDC MP1.1 under 450 m2, MP1.2 from 450 m2)
+    if (council && council.status !== 'none' && council.rules.some((r) => (r.appliesTo || []).includes('dwelling'))) chain.push({ label: BASIS_LABELS.QLD_council, data: council, kind: 'council' });
   } else if (council && council.status !== 'none') chain.push({ label: BASIS_LABELS.council, data: council, kind: 'council' });
   else attempts.push({ basis: BASIS_LABELS.council, reason: council ? 'council status is none (no DCP setback rules)' : 'no council rule file' });
   const fbs = options.fallbacks || {};
@@ -369,6 +374,37 @@ function pickDetailedBase(rulesForCouncil, input, options = {}) {
   const fb = fbs[fbKey];
   if (fb && Array.isArray(fb.rules)) chain.push({ label: BASIS_LABELS[fbKey] || 'Fallback', data: fb, kind: 'fallback' });
   else if (state && !chain.length) attempts.push({ basis: BASIS_LABELS[fbKey] || 'Fallback', reason: 'fallback rule set not loaded' });
+  if (state === 'QLD') {
+    const parts = chain.map((step) => ({ step, r: pickFrom(step.data.rules, inp, step.label, step.kind === 'council' ? council.dcp : (step.data.name || step.label)) }));
+    const slotPick = {};
+    for (const sl of SLOTS) {
+      const cands = parts.map(({ step, r }) => ({ step, v: r.picked[sl] })).filter((x) => x.v);
+      const withValue = cands.find((x) => isNum(x.v.minM));
+      if (withValue) slotPick[sl] = withValue; else if (sl === 'garage' && cands.length) slotPick[sl] = cands[0];
+    }
+    const need = ['front', 'side', 'rear'].concat(inp.cornerLot === true ? ['secondaryFront'] : []);
+    const lacking = need.filter((sl) => !slotPick[sl] || !isNum(slotPick[sl].v.minM));
+    if (lacking.length) {
+      for (const { step, r } of parts) attempts.push({ basis: step.label, reason: 'not determinable: ' + r.missing.map((sl) => sl + (r.reasons[sl] ? ' (' + r.reasons[sl] + ')' : '')).join('; ') });
+      return { picked: null, attempts };
+    }
+    const merged = {};
+    for (const sl of SLOTS) merged[sl] = (sl === 'secondaryFront' && inp.cornerLot !== true) || !slotPick[sl] ? null : slotPick[sl].v;
+    const lead = slotPick.front.step;
+    const fromCouncil = SLOTS.filter((sl) => merged[sl] && slotPick[sl].step.kind === 'council');
+    const picked = {
+      basis: slotPick.front.v.basis, state, council: council ? council.council || council.lga_slug : null,
+      source: lead.kind === 'council' ? { kind: 'council', dcp: council.dcp || null, lga_slug: council.lga_slug || null } : { kind: 'fallback', name: lead.data.name || lead.label, edition: lead.data.edition || null },
+      ...merged, councilSlots: fromCouncil,
+      ruleIds: [...new Set(SLOTS.flatMap((sl) => (merged[sl] ? merged[sl].ruleIds : [])))],
+      attempts: attempts.concat([{ basis: slotPick.front.v.basis, reason: fromCouncil.length ? 'used (council alternative provisions for ' + fromCouncil.join(', ') + ', State default for the rest)' : 'used' }]),
+      warnings: [],
+    };
+    for (const sl of SLOTS) if (picked[sl] && picked[sl].needsReview) picked.warnings.push(sl + ': ' + picked[sl].needsReview);
+    picked.flag = SLOTS.some((sl) => picked[sl] && picked[sl].flag) ? 'check_with_council' : null;
+    picked.flagReason = picked.flag ? SLOTS.filter((sl) => picked[sl] && picked[sl].flag).map((sl) => sl + ': ' + picked[sl].flagReason).join('; ') : null;
+    return { picked, attempts: picked.attempts };
+  }
   for (const step of chain) {
     const r = pickFrom(step.data.rules, inp, step.label, step.kind === 'council' ? council.dcp : (step.data.name || step.label));
     if (!r.missing.length) {

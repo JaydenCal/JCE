@@ -55,6 +55,7 @@ export function sourceLabel(src) {
   const clause = src.clause ? `cl ${String(src.clause).replace(/^cl\.?\s+/i, '')}` : null;
   if (/inland code/i.test(kind)) return ['Codes SEPP Inland Code', clause].filter(Boolean).join(' ');
   if (/sepp|housing code|codes/i.test(kind)) return ['Codes SEPP Housing Code', clause].filter(Boolean).join(' ');
+  if (/MP ?1\.2/i.test(kind)) return ['QDC MP1.2 (default, council planning scheme may vary)', clause].filter(Boolean).join(' ');
   if (/qdc|queensland development code/i.test(kind)) return ['QDC default', clause].filter(Boolean).join(' ');
   const name = src.dcp || src.name || 'council DCP';
   return [name, clause, src.page && `p${src.page}`].filter(Boolean).join(' ');
