@@ -18,6 +18,11 @@ import { ddmmyyyy, normDate, projectTitle } from './brand.js';
 import { siteAreaOf, fmtArea, siteAreaText, lotIdLines } from './area.js';
 import { schemeById, effectiveSchemeId, schemeLine } from '../../../model/colour-schemes.js';
 import { compassWord } from './views.js';
+import { typeChecks } from '../../../site/fit-rear.js';
+import { typeWord } from '../../../site/building-type.js';
+
+// Granny flat and shed limits (site/building-type.js): empty for a house. Never throws.
+const typeInfo = (project) => { try { return typeChecks(project); } catch { return { buildingType: 'dwelling', limits: null, checks: [], popups: [], notes: { limitLine: '', sourceLine: '', notes: [] } }; } };
 
 /** Generic ruled table with wrapped cells. cols: [{ w, head, align }], rows: [[string]] | { cells, bold, fill }. Returns the bottom y. */
 export function table(doc, x, y, cols, rows, { size = 7.4, head = true, pad = 1.5, lineH = 3.2, maxY = BODY.y1 } = {}) {
@@ -319,6 +324,12 @@ export function drawAnalysis(doc, ctx) {
     ['Floor level', lot.floorRL != null ? `FFL ${lot.floorRL.toFixed(2)} m AHD${lot.floorRLAuto ? ' (assumed)' : ''}` : 'Not set'],
     ['Overlays', 'Bushfire, flood, heritage and easements not checked'],
   ];
+  const ti = typeInfo(project);
+  if (ti.limits) {
+    const fa = ti.checks.find((c) => c.kind === 'floorArea');
+    fRows.splice(4, 0, ['Building type', cap(typeWord(ti.buildingType))]);
+    if (ti.notes.limitLine) fRows.splice(5, 0, ['Floor area limit', `${ti.notes.limitLine}${fa ? `. LIMIT NOT MET: ${fa.actual.toFixed(1)} m²` : ''}`]);
+  }
   const t1 = table(doc, rx, y, [{ w: 40, head: 'ITEM' }, { w: rw - 40, head: 'DETAIL' }], fRows, { size: 7.6, lineH: 3.3, pad: 1.3 });
   y = t1.y + 9;
 
@@ -349,7 +360,8 @@ export function drawAnalysis(doc, ctx) {
   ink(doc, PEN.grey);
   const sb = lot.setbacks;
   const basis = sb ? `Rule set: ${clean(sb.council || '')}, ${clean(sb.basis || '')}. ${clean(sb.source?.name || '')} (${clean(sb.source?.edition || '')}).` : 'No council setback rule set is loaded for this lot.';
-  const note = wrap(doc, `${basis} Provided distances are the least distance from the building to each boundary, measured from the walls and rooms. A result here is not an approval.`, rw).slice(0, 7);
+  const srcLine = [sb?.ruleSourceText, ti.notes.sourceLine].filter(Boolean).join(' ');
+  const note = wrap(doc, `${basis}${srcLine ? ` Rule source: ${clean(srcLine)}` : ''} Provided distances are the least distance from the building to each boundary, measured from the walls and rooms. A result here is not an approval.`, rw).slice(0, srcLine ? 14 : 7);
   note.forEach((l, i) => doc.text(l, rx, y + i * 2.9));
   y += note.length * 2.9 + 7;
 
@@ -360,6 +372,7 @@ export function drawAnalysis(doc, ctx) {
   const plain = (t) => cap(tbc(clean(t)).replace(/flagged for review by the research agent/gi, 'not yet confirmed with council'));
   for (const w of sb?.warnings || []) confirm.push([plain(typeof w === 'string' ? w : w.text || w.message || ''), 'Council']);
   if (!(sb?.warnings || []).length && sb?.flag) confirm.push([plain(sb.flagReason || 'Setback figures are not yet confirmed with council'), 'Council']);
+  for (const n of ti.notes.notes) confirm.push([clean(n), 'Council']);
   confirm.push(['Bushfire attack level, flood, heritage and other overlays', 'Council or certifier']);
   confirm.push(['Easements, sewer and stormwater connection points, Before You Dig Australia plans', 'Surveyor and authorities']);
   confirm.push(['Registered survey: boundaries, levels, trees and existing structures', 'Registered surveyor']);
@@ -436,6 +449,8 @@ export function drawSchedules(doc, ctx, page, extra = {}) {
     const rows = [];
     for (const t of f.perLevel) rows.push([`${cap(t.level)} floor area`, `${t.indoor.toFixed(1)} m²`]);
     rows.push({ cells: ['Total internal floor area', `${f.total.toFixed(1)} m²`], bold: true, fill: PEN.band });
+    const ti = typeInfo(project);
+    if (ti.notes.limitLine) rows.push({ cells: [`Floor area limit for a ${typeWord(ti.buildingType)}: ${ti.notes.limitLine}`, ti.checks.some((c) => c.kind === 'floorArea') ? 'NOT MET' : 'Met'], bold: true, fill: PEN.band });
     if (f.outdoor > 0) rows.push(['Outdoor areas', `${f.outdoor.toFixed(1)} m²`]);
     if (f.garage > 0) rows.push(['Garage (included above)', `${f.garage.toFixed(1)} m²`]);
     rows.push(['Building footprint (ground level)', `${f.footprint.toFixed(1)} m²`]);
@@ -451,7 +466,8 @@ export function drawSchedules(doc, ctx, page, extra = {}) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(TXT.small);
     ink(doc, PEN.grey);
-    const note = wrap(doc, 'Areas are measured from the room polygons in the design. Site coverage uses the cadastre area unless a registered area is stated. Council definitions of floor area and coverage can differ: check with council.', wA);
+    const tiN = typeInfo(project).notes.notes;
+    const note = wrap(doc, `Areas are measured from the room polygons in the design. Site coverage uses the cadastre area unless a registered area is stated. Council definitions of floor area and coverage can differ: check with council.${tiN.length ? ` ${tiN.map(clean).join(' ')}` : ''}`, wA);
     note.forEach((l, i) => doc.text(l, colA, y + i * 3.3));
     y += note.length * 3.3 + 9;
     // Where the site area goes: a bar of footprint, driveway and the remainder

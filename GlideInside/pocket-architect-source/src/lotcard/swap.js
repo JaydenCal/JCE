@@ -4,7 +4,9 @@
 
 import { placeHouse, defaultPose } from '../portal/place-house.js';
 import { autoPose } from '../portal/auto-place.js';
-import { lotOf } from '../model/placement.js';
+import { lotOf, rotateHouse, translateHouse, houseCentre } from '../model/placement.js';
+import { buildingTypeOf } from '../site/building-type-of.js';
+import { fitRearBuilding } from '../site/fit-rear.js';
 import { existingBuildingsOf } from '../site/existing-buildings.js';
 import { settleSiteItems } from '../site/site-items.js';
 import { fitPlan, marginIn, buildableArea } from '../site/fit-advice.js';
@@ -71,6 +73,19 @@ export function swapHouse(store, house, { id = null, name = '' } = {}) {
     followHouseName(p, h.name, oldNames);
     p.placedHouse = tooBig ? { id, name: h.name, tooBig: true } : { id, name: h.name };
     if (turnedDeg) p.placedHouse.turnedToFit = Math.round(turnedDeg); // turned off square to the street so it fits this lot
+    // A granny flat or a shed goes in the rear yard, behind the main house, by the rules for its own type (site/fit-rear.js)
+    try {
+      if (p.site?.lot?.envelope && buildingTypeOf(p) !== 'dwelling') {
+        const f = fitRearBuilding(p);
+        if (f.ok && f.fits) {
+          if (f.rotateDeg) rotateHouse(p, f.rotateDeg, houseCentre(p));
+          translateHouse(p, f.dx, f.dy);
+          settleSiteItems(p);
+          delete p.placedHouse.tooBig;
+          p.placedHouse.rearYard = true;
+        }
+      }
+    } catch { /* the pose from autoPose stands */ }
   });
   const first = [...store.project.levels].sort((a, b) => a.elevation - b.elevation)[0];
   if (first) store.setUI({ activeLevelId: first.id, selection: null });

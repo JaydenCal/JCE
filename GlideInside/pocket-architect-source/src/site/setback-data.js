@@ -48,13 +48,28 @@ function getJson(url, fetchImpl) {
  * loadRuleSet(lot, { fetchImpl, base }) -> { councils: [council] | [], fallbacks }
  * The shape siteLotSetbacks() expects, with only the one council the lot sits in. Queensland lots need only the fallbacks.
  */
-export async function loadRuleSet(lot, { fetchImpl = null, base = null } = {}) {
+export async function loadRuleSet(lot, { fetchImpl = null, base = null, buildingType = 'dwelling' } = {}) {
   const root = baseUrl(base);
   const fallbacks = await getJson(`${root}fallbacks.json`, fetchImpl);
-  if (!lot || String(lot.state || '').toUpperCase() !== 'NSW') return { councils: [], fallbacks };
+  const state = String((lot && lot.state) || '').toUpperCase();
+  // Granny flat and shed limits (and the QLD council index). Optional: a lot with no type rules still gets its setbacks.
+  let typeRules = null;
+  if (buildingType && buildingType !== 'dwelling') {
+    try { typeRules = await getJson(`${root}type-rules.json`, fetchImpl); } catch { typeRules = null; }
+  }
+  if (!lot || (state !== 'NSW' && state !== 'QLD')) return { councils: [], fallbacks, typeRules };
+  if (state === 'QLD') {
+    // Queensland: no council setback files. The QLD index names the councils with granny flat and shed rules (type-rules.json), keyed by LGA.
+    const councils = [];
+    if (typeRules && typeRules.index && Array.isArray(typeRules.index.QLD)) {
+      const hit = findCouncil(typeRules.index.QLD.map((c) => ({ ...c })), lot.lga);
+      if (hit) councils.push({ lga_slug: hit.lga_slug, council: hit.council, status: 'ready', rules: (typeRules.qldRules && typeRules.qldRules[hit.lga_slug]) || [], dcp: hit.scheme ? `${hit.scheme}${hit.schemeVersion ? ` ${hit.schemeVersion}` : ''}` : null });
+    }
+    return { councils, fallbacks, typeRules };
+  }
   const index = await getJson(`${root}index.json`, fetchImpl);
   const hit = findCouncil(index.councils, lot.lga);
-  if (!hit) return { councils: [], fallbacks, councilNotFound: lot.lga || null };
+  if (!hit) return { councils: [], fallbacks, typeRules, councilNotFound: lot.lga || null };
   const council = await getJson(`${root}${encodeURIComponent(hit.lga_slug)}.json`, fetchImpl);
-  return { councils: [council], fallbacks };
+  return { councils: [council], fallbacks, typeRules };
 }

@@ -10,6 +10,7 @@ import { effectiveClass } from '../commercial/zones.js';
 import { customRulesOn, CUSTOM_BASIS } from './custom-rules.js';
 import { classifyEdges, buildEnvelope } from './setbacks.js';
 import { addressedFrontEdge } from './frontage.js';
+import { buildingTypeOf } from './building-type-of.js';
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -53,6 +54,7 @@ export function setbackInputsFor(project, lot) {
   const height = pick('buildingHeightM');
   return {
     storeys: storeys.value, wallHeightM: wall.value, buildingHeightM: height.value, streetType: ov.streetType || null,
+    buildingType: buildingTypeOf(project),
     auto: { storeys: storeys.auto, wallHeightM: wall.auto, buildingHeightM: height.auto },
     // Commercial mode uses its own rule path (never the housing fallbacks); the key follows the mode and the zone class in use.
     mode: project.mode === 'commercial' ? `commercial:${effectiveClass(project) || ''}` : null,
@@ -62,7 +64,7 @@ export function setbackInputsFor(project, lot) {
 // Change key: when this is the same, the stored setbacks are still right.
 export function setbackKey(lot, inputs) {
   return JSON.stringify([lot.origin?.e, lot.origin?.n, lot.lotLabel, lot.lga, lot.state, lot.zoning?.code || null, lot.frontEdges || [], addressedFrontEdge(lot), !!lot.frontageConfirmed,
-    inputs.storeys, inputs.wallHeightM, inputs.buildingHeightM, inputs.streetType, lot.boundary?.length || 0, inputs.mode, lot.zoning?.name || null,
+    inputs.storeys, inputs.wallHeightM, inputs.buildingHeightM, inputs.streetType, lot.boundary?.length || 0, inputs.mode, inputs.buildingType || 'dwelling', lot.zoning?.name || null,
     customRulesOn(lot) ? ['front', 'secondaryFront', 'side', 'rear'].map((k) => lot.customRules[k]) : null]);
 }
 
@@ -107,12 +109,13 @@ async function computeSetbacksNow(project, lot, { fetchImpl = null, base = null 
     }
   }
   try {
-    const ruleSet = await loadRuleSet(lot, { fetchImpl, base });
-    const design = { storeys: inputs.storeys ?? undefined, wallHeightM: inputs.wallHeightM ?? undefined, buildingHeightM: inputs.buildingHeightM ?? undefined };
+    const buildingType = inputs.buildingType || 'dwelling';
+    const ruleSet = await loadRuleSet(lot, { fetchImpl, base, buildingType });
+    const design = { storeys: inputs.storeys ?? undefined, wallHeightM: inputs.wallHeightM ?? undefined, buildingHeightM: inputs.buildingHeightM ?? undefined, buildingType };
     if (inputs.streetType) design.streetType = inputs.streetType;
     const r = siteLotSetbacks(lot, ruleSet, design);
     const setbacks = r.setbacks ? { ...r.setbacks, designInputs: { storeys: inputs.storeys, wallHeightM: inputs.wallHeightM, buildingHeightM: inputs.buildingHeightM, streetType: inputs.streetType, auto: inputs.auto } } : null;
-    return { setbacks, envelope: r.envelope, attempts: r.attempts || [], key, councilNotFound: ruleSet.councilNotFound || null };
+    return { setbacks, envelope: r.envelope, attempts: r.attempts || [], key, councilNotFound: ruleSet.councilNotFound || null, limits: r.limits || null };
   } catch (e) {
     return { setbacks: null, envelope: null, attempts: [{ basis: null, reason: e?.message || 'Setback data could not be loaded.' }], key, error: e?.message || 'failed' };
   }
@@ -144,10 +147,10 @@ export function attachSetbacks(store, { fetchImpl = null, base = null, delayMs =
     if (disposed || my !== seq) return;
     const cur = store.project.site?.lot;
     if (!cur || setbackKey(cur, setbackInputsFor(store.project, cur)) !== res.key) return; // changed while loading: a newer run follows
-    setSilently(res.setbacks, res.envelope, res.key, res.attempts, res.error || (res.councilNotFound ? `council not found: ${res.councilNotFound}` : null));
+    setSilently(res.setbacks, res.envelope, res.key, res.attempts, res.error || (res.councilNotFound ? `council not found: ${res.councilNotFound}` : null), res.limits || null);
   }
 
-  function setSilently(setbacks, envelope, key, attempts, error = null) {
+  function setSilently(setbacks, envelope, key, attempts, error = null, limits = null) {
     const lot = store.project.site?.lot;
     if (!lot) return;
     // A default indicative envelope (no council rule loaded, see site/default-setbacks.js) stays while there are still no setbacks.
@@ -156,6 +159,7 @@ export function attachSetbacks(store, { fetchImpl = null, base = null, delayMs =
     const fallback = !setbacks && !keepDefault && error && !(Array.isArray(envelope) && envelope.length >= 3) ? defaultEnvelope(lot) : null;
     lot.setbacksDefault = keepDefault || !!fallback;
     lot.setbacks = setbacks;
+    lot.typeLimits = limits; // granny flat and shed limits (building-type.js), kept even when no setbacks could be worked out
     if (fallback) lot.envelope = fallback;
     else if (!keepDefault) lot.envelope = envelope;
     lot.setbacksKey = key;

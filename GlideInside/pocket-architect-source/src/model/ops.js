@@ -7,6 +7,7 @@ import { stairLayout, shapedParams, isShaped, STAIR_SHAPES, STAIR_TURNS } from '
 import * as G from './geometry.js';
 import * as SITE from './placement.js';
 import { fitHouse } from '../site/fit-house.js';
+import { buildingTypeOf } from '../site/building-type-of.js';
 import { settleSiteItems } from '../site/site-items.js';
 import { COMMERCIAL_OPS, commercialToolSchemas } from '../premium/ai/commercial-schemas.js';
 import { addExistingBuilding, removeExistingBuilding, updateExistingBuilding } from '../site/existing-buildings.js';
@@ -1033,6 +1034,23 @@ export const OPS = {
     required: [],
     run(p, a) {
       if (!SITE.lotOf(p)) fail('No lot is loaded for this design, so there is no site position to suggest.');
+      // A granny flat or shed goes in the rear yard by the rules for its own type (site/fit-rear.js), not centred in the envelope.
+      if (SITE.lotOf(p).envelope && buildingTypeOf(p) !== 'dwelling' && !a.align) {
+        const f = fitHouse(p);
+        if (f.ok && f.fits) {
+          if (a.apply === true) {
+            if (f.rotateDeg) SITE.rotateHouse(p, f.rotateDeg, SITE.houseCentre(p));
+            SITE.translateHouse(p, f.dx, f.dy);
+            settleSiteItems(p);
+            return { fits: true, dx: f.dx, dy: f.dy, rotateDeg: f.rotateDeg, report: f.message };
+          }
+          return { changed: false, fits: true, dx: f.dx, dy: f.dy, rotateDeg: f.rotateDeg, report: f.message.replace(/^Moved/, 'Moving') };
+        }
+        if (f.ok && !f.fits) {
+          if (a.apply === true) fail(f.message);
+          return { changed: false, fits: false, report: f.message };
+        }
+      }
       const s = SITE.suggestPosition(p, a.align || 'centre');
       if (!s.ok) {
         if (s.reason === 'setbacks_not_loaded') fail(SITE.NOT_LOADED);

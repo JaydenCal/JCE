@@ -10,6 +10,8 @@ import { lotOf, houseCentre, rotateHouse, translateHouse, suggestPosition, class
 import { buildingHull, orientedBox } from './lotplan.js';
 import { lotChecks, edgeWords } from './lot-checks.js';
 import { autoPose } from '../portal/auto-place.js';
+import { buildingTypeOf } from './building-type-of.js';
+import { fitRearBuilding } from './fit-rear.js';
 
 const norm90 = (d) => ((((d + 45) % 90) + 90) % 90) - 45; // -45..45
 
@@ -27,9 +29,14 @@ function trial(project, rotateDeg) {
   return { p, s };
 }
 
-export function fitHouse(project) {
+export function fitHouse(project, opts = {}) {
   const lot = lotOf(project);
   if (!lot) return { ok: false, reason: 'no_lot', message: 'No lot is loaded for this design.' };
+  // A granny flat or a shed goes in the rear yard, behind the main house, by the rules for its own type (fit-rear.js).
+  if (lot.envelope && buildingTypeOf(project) !== 'dwelling') {
+    const r = fitRearBuilding(project, opts);
+    if (r.ok || r.reason !== 'no_frontage') return r;
+  }
   if (!lot.setbacks && !lot.envelope) return { ok: false, reason: 'setbacks_not_loaded', message: `${NOT_LOADED} I can still move or rotate the house, but I will not make any setback claims.` };
   const hull = buildingHull(project);
   if (hull.length < 3) return { ok: false, reason: 'no_building', message: 'There is no building on the plan to position.' };

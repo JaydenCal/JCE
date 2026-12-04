@@ -11,6 +11,8 @@ import { buildingHull, clearances, deriveDriveway, drivewaysOff, garageDoor, gar
 import { pavedSummary, extraPavedInLotM2 } from '../site/pavedways.js';
 import { chooseDesign, placeChoice, designPool } from '../ui/embed-viewer.js';
 import { setbackStatusLine } from '../site/lot-checks.js';
+import { typeChecks, floorAreaM2 as typeFloorAreaM2 } from '../site/fit-rear.js';
+import { typeWord } from '../site/building-type.js';
 import { rankFor } from '../lotcard/designs.js';
 import { moveHouseBy, turnHouseBy, settleSiteItems } from '../site/site-items.js';
 
@@ -162,7 +164,15 @@ export function checkSummary(project) {
   if (verdict === 'met') lines.push('The home sits inside the setbacks on every boundary.');
   else if (verdict === 'not-met') lines.push(`${st.text} Move or turn the home, or try another design.`);
   else lines.push(!setbacksKnown ? 'Setbacks not checked yet. Check with council.' : st.text);
-  lines.push(`The home covers about ${Math.round(cover)} m2 of the ${Math.round(lotArea)} m2 lot (${lotArea ? Math.round((cover / lotArea) * 100) : 0} percent).`);
+  // Granny flat or shed: the floor area limit for its own type (60 m2 limit (Housing SEPP), or the council figure) and anything over a limit
+  let type = null;
+  try { type = typeChecks(project); } catch { type = null; }
+  if (type && type.limits) {
+    if (type.limits.label) lines.push(`Floor area ${typeFloorAreaM2(project).toFixed(1)} m2. ${type.limits.label}.`);
+    for (const ck of type.checks) lines.push(ck.text);
+    if (type.limits.ruleSourceText) lines.push(`Rule source: ${type.limits.ruleSourceText}`);
+  }
+  lines.push(`The ${type && type.limits ? typeWord(type.buildingType) : 'home'} covers about ${Math.round(cover)} m2 of the ${Math.round(lotArea)} m2 lot (${lotArea ? Math.round((cover / lotArea) * 100) : 0} percent).`);
   if (open != null) lines.push(`About ${Math.round(open)} m2 of open space is left (${Math.round((open / lotArea) * 100)} percent), after the home${dwOff ? '' : ' and the driveway'}.`);
   if (garage.has && !dwOff) lines.push(dw?.ok && dw.facing === false ? 'The garage faces away from the street, so the driveway runs round the house to the frontage.' : garage.facesStreet ? `The garage faces the street${garage.distanceM != null ? `, about ${garage.distanceM.toFixed(1)} m back from the boundary` : ''}.` : 'The garage door does not face the street, so there is no driveway to the frontage yet.');
   if (paved.byMaterial.length) lines.push(`Drawn paving: ${paved.byMaterial.map((e) => `${e.label.toLowerCase()} ${Math.round(e.areaM2)} m2`).join(', ')}.`);
@@ -171,7 +181,7 @@ export function checkSummary(project) {
   lines.push(INDICATIVE);
   return {
     ok: true, verdict, rows, hasSetbacks: c.hasSetbacks, lotAreaM2: lotArea, coverageM2: cover, coveragePct: lotArea ? (cover / lotArea) * 100 : null,
-    pavedByMaterial: paved.byMaterial, pavedTotalM2: paved.totalM2, openSpaceM2: open, openSpacePct: open != null && lotArea ? (open / lotArea) * 100 : null, garage, driveway, status: setbackStatusLine(project), lines,
+    pavedByMaterial: paved.byMaterial, pavedTotalM2: paved.totalM2, openSpaceM2: open, openSpacePct: open != null && lotArea ? (open / lotArea) * 100 : null, garage, driveway, status: setbackStatusLine(project), lines, type,
   };
 }
 

@@ -17,6 +17,7 @@ const SLOTS = ['front', 'secondaryFront', 'side', 'rear', 'garage'];
 import { plainDeep } from './plain-text.js';
 import { addressedFrontEdge } from './frontage.js';
 import { isNonResidentialZone } from './zone-class.js';
+import { pickLimits } from './building-type.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const norm = (s) => String(s || '').trim().toUpperCase();
@@ -35,8 +36,10 @@ export function zoneMatches(ruleZones, zone, zoneName) {
   return any ? { explicit } : null;
 }
 
-function useMatches(applies, use) {
+function useMatches(applies, use, typeOnly = false) {
   const a = applies && applies.length ? applies : ['any'];
+  // typeOnly (granny flat and shed rules): only a rule that names the building type counts, never 'any'
+  if (typeOnly) return a.includes(use) ? { explicit: true } : null;
   if (a.includes('any')) return { explicit: false };
   return a.includes(use) ? { explicit: true } : null;
 }
@@ -108,14 +111,14 @@ function valueSig(v) {
   return JSON.stringify([v.minM ?? null, v.basis || 'fixed', v.percent ?? null, v.formula ?? null, v.rangeM ?? null]);
 }
 
-function resolveSlot(rules, slot, input, zone, use) {
+function resolveSlot(rules, slot, input, zone, use, typeOnly = false) {
   const info = { value: null, reason: null, needsInput: [], conflictRules: [] };
   const entries = [];
   const levelsNeeded = isNum(input.storeys) && input.storeys >= 2 ? ['ground', 'upper'] : ['ground'];
   for (const rule of rules) {
     const zm = zoneMatches(rule.zones, zone, input.zoneName);
     if (!zm) continue;
-    const um = useMatches(rule.appliesTo, use);
+    const um = useMatches(rule.appliesTo, use, typeOnly);
     if (!um) continue;
     for (const e of entriesFor(rule, slot)) {
       const keys = [];
@@ -137,6 +140,17 @@ function resolveSlot(rules, slot, input, zone, use) {
         if (isNum(input.buildingHeightM)) {
           ent.value = { ...ent.value, minM: Math.round(((input.buildingHeightM - fp.offsetM) / fp.divisor + fp.plusM) * 1000) / 1000, derived: ent.value.formula || 'band formula' };
         } else ent.undecided = [...ent.undecided, 'buildingHeightM'];
+      }
+      // band height formula (Housing SEPP Sch 1 secondary dwelling): base + perM x (height - aboveM) above aboveM, capped at capM.
+      // The base value applies at every height; the addition only above aboveM. No height supplied: the base value, said so in the note.
+      const hf = ent.value.heightFormula;
+      if (hf && isNum(ent.value.minM)) {
+        const base = ent.value.minM;
+        const h = input.buildingHeightM;
+        let v = base;
+        if (isNum(h) && h > hf.aboveM) v = base + hf.perM * (h - hf.aboveM);
+        if (isNum(hf.capM)) v = Math.min(v, hf.capM);
+        ent.value = { ...ent.value, minM: Math.round(v * 1000) / 1000, derived: isNum(h) ? `${base} m + ${hf.perM} x (height ${h} m - ${hf.aboveM} m), above ${hf.aboveM} m only${isNum(hf.capM) ? `, capped at ${hf.capM} m` : ''}` : `${base} m (building height not supplied, ${hf.aboveM} m or less assumed)` };
       }
       entries.push(ent);
     }
@@ -191,6 +205,8 @@ function resolveSlot(rules, slot, input, zone, use) {
     needsReview: ctrl.rule.needsReview || null,
     dcp: ctrl.rule.dcp || null,
     edition: ctrl.rule.edition || null,
+    sourceUrl: ctrl.rule.sourceUrl || null,
+    derived: v.derived || null,
     flag: chosen.some((e) => e.rule.flag === 'check_with_council') ? 'check_with_council' : null,
     flagReason: (chosen.find((e) => e.rule.flag === 'check_with_council') || { rule: {} }).rule.flagReason || null,
   };
@@ -218,7 +234,7 @@ function finishAverage(slotVal, input, frontVal) {
 }
 
 // Picks within one rule set. Returns { picked, missing: [...], reasons: {...} }.
-function pickFrom(rules, input, basisLabel, dcpName) {
+function pickFrom(rules, input, basisLabel, dcpName, typeOnly = false) {
   const zone = input.zone;
   const use = input.use || 'dwelling';
   const reasons = {};
@@ -227,7 +243,7 @@ function pickFrom(rules, input, basisLabel, dcpName) {
   if (input.cornerLot === true) slotList.push('secondaryFront');
   slotList.push('garage');
   for (const s of slotList) {
-    const r = resolveSlot(rules, s, input, zone, use);
+    const r = resolveSlot(rules, s, input, zone, use, typeOnly);
     res[s] = r.value;
     if (r.reason) reasons[s] = r.reason + (r.conflictRules.length ? ' (' + r.conflictRules.join(', ') + ')' : '');
   }
@@ -258,7 +274,85 @@ export function pickRules(rulesForCouncil, input, options = {}) {
   return d.picked;
 }
 
+const TYPED_USES = ['secondary_dwelling', 'outbuilding'];
+const TYPE_NAMES = { secondary_dwelling: 'secondary dwelling (granny flat)', outbuilding: 'outbuilding (shed)' };
+
+/**
+ * Building type aware pick. input.buildingType (or use) = 'dwelling' | 'secondary_dwelling' | 'outbuilding'.
+ * For a granny flat or a shed each slot (front, secondary front, side, rear, garage) takes the first rule that names that building type:
+ * the council rules, then the state rules (Housing SEPP Sch 1 for a secondary dwelling, Codes SEPP cl 2.18 for a shed). A slot with no type rule
+ * falls back to the dwelling rules, and the result says so (picked.typeRules, picked.ruleSourceText). A dwelling is unchanged.
+ */
 export function pickRulesDetailed(rulesForCouncil, input, options = {}) {
+  const bt = (input && (input.buildingType || input.use)) || 'dwelling';
+  if (!TYPED_USES.includes(bt)) return pickDetailedBase(rulesForCouncil, input, options);
+  const inp = { ...(input || {}) };
+  const base = pickDetailedBase(rulesForCouncil, { ...inp, use: 'dwelling', buildingType: 'dwelling' }, options);
+  if (!inp.zone) return base;
+  const state = norm(inp.state || 'NSW');
+  const council = rulesForCouncil && Array.isArray(rulesForCouncil.rules) ? rulesForCouncil : null;
+  const fbs = options.fallbacks || {};
+  const steps = [];
+  if (council && council.status !== 'none' && council.rules.length) steps.push({ label: BASIS_LABELS.council, data: council, kind: 'council' });
+  const fbKey = state === 'NSW' && council && council.fallbackSet && fbs[council.fallbackSet] ? council.fallbackSet : state;
+  const fb = fbs[fbKey];
+  if (fb && Array.isArray(fb.rules)) steps.push({ label: BASIS_LABELS[fbKey] || 'Fallback', data: fb, kind: 'fallback' });
+  const typedInput = { ...inp, use: bt, buildingType: bt };
+  const typed = {};
+  for (const step of steps) {
+    const r = pickFrom(step.data.rules, typedInput, step.label, step.kind === 'council' ? council.dcp : (step.data.name || step.label), true);
+    for (const s of SLOTS) {
+      if (typed[s] || !r.picked[s] || !isNum(r.picked[s].minM)) continue;
+      typed[s] = { value: r.picked[s], step };
+    }
+  }
+  const basePicked = base.picked;
+  const merged = {};
+  const slotUse = {};
+  for (const s of SLOTS) {
+    if (s === 'secondaryFront' && inp.cornerLot !== true) { merged[s] = null; continue; }
+    if (typed[s]) { merged[s] = typed[s].value; slotUse[s] = { used: bt, basis: typed[s].step.label, clause: typed[s].value.clause || null, dcp: typed[s].value.dcp || null, ruleIds: typed[s].value.ruleIds || [] }; }
+    else if (basePicked && basePicked[s]) { merged[s] = basePicked[s]; slotUse[s] = { used: 'dwelling', basis: basePicked.basis, clause: basePicked[s].clause || null, dcp: basePicked[s].dcp || null, ruleIds: basePicked[s].ruleIds || [] }; }
+    else merged[s] = null;
+  }
+  const need = ['front', 'side', 'rear'].concat(inp.cornerLot === true ? ['secondaryFront'] : []);
+  if (need.some((s) => !merged[s] || !isNum(merged[s].minM))) {
+    return { picked: null, attempts: (base.attempts || []).concat([{ basis: null, reason: `not determinable for a ${TYPE_NAMES[bt]}: ${need.filter((s) => !merged[s] || !isNum(merged[s].minM)).join(', ')}` }]) };
+  }
+  const typedSlots = SLOTS.filter((s) => slotUse[s] && slotUse[s].used === bt);
+  const fellBack = need.filter((s) => slotUse[s] && slotUse[s].used !== bt);
+  const lead = typedSlots.length ? typed[typedSlots[0]].step : null;
+  const picked = {
+    ...(basePicked || {}),
+    basis: lead ? lead.label : basePicked.basis,
+    state,
+    council: council ? council.council || council.lga_slug : null,
+    source: lead
+      ? (lead.kind === 'council' ? { kind: 'council', dcp: council.dcp || null, lga_slug: council.lga_slug || null } : { kind: 'fallback', name: lead.data.name || lead.label, edition: lead.data.edition || null })
+      : basePicked.source,
+    ...merged,
+    buildingType: bt,
+    typeRules: { requested: bt, slots: slotUse, fellBackToDwelling: fellBack.length > 0, dwellingSlots: fellBack },
+    warnings: [],
+  };
+  picked.ruleIds = [...new Set(SLOTS.flatMap((s) => (merged[s] ? (merged[s].ruleIds || []) : [])))];
+  for (const s of SLOTS) if (picked[s] && picked[s].needsReview) picked.warnings.push(s + ': ' + picked[s].needsReview);
+  picked.flag = SLOTS.some((s) => picked[s] && picked[s].flag) ? 'check_with_council' : null;
+  picked.flagReason = picked.flag ? SLOTS.filter((s) => picked[s] && picked[s].flag).map((s) => s + ': ' + picked[s].flagReason).join('; ') : null;
+  // the rule source text (site analysis sheet): what each slot used, and the fallback to the dwelling rules said plainly
+  const name = (s) => ({ front: 'front', secondaryFront: 'secondary front', side: 'side', rear: 'rear', garage: 'garage' })[s];
+  const shortName = (t) => String(t || '').replace(/\s*[(;].*$/, '').replace(/,.*$/, '').trim().slice(0, 80);
+  const cite = (s) => { const u = slotUse[s]; const v = merged[s]; return `${shortName(v.dcp || u.dcp || u.basis)}${u.clause ? `, ${String(u.clause).slice(0, 60)}` : ''}`; };
+  const bits = [];
+  for (const s of need) if (slotUse[s].used === bt) bits.push(`${name(s)} ${merged[s].minM} m (${cite(s)})`);
+  let text = bits.length ? `${bt === 'secondary_dwelling' ? 'Granny flat' : 'Shed'} setbacks: ${bits.join('; ')}.` : '';
+  if (fellBack.length) text += `${text ? ' ' : ''}No ${TYPE_NAMES[bt]} rule was found for the ${fellBack.map(name).join(', ')} setback, so the dwelling rules are used (${[...new Set(fellBack.map(cite))].join('; ')}).`;
+  picked.ruleSourceText = text;
+  picked.attempts = (base.attempts || []).concat([{ basis: picked.basis, reason: `used for a ${TYPE_NAMES[bt]}${fellBack.length ? ', dwelling rules for ' + fellBack.join(', ') : ''}` }]);
+  return { picked, attempts: picked.attempts };
+}
+
+function pickDetailedBase(rulesForCouncil, input, options = {}) {
   const attempts = [];
   const inp = { ...(input || {}) };
   if (!inp.zone) return { picked: null, attempts: [{ basis: null, reason: 'zone not supplied' }] };
@@ -608,10 +702,16 @@ export function siteLotSetbacks(lot, ruleSet, design = {}) {
     cornerLot: edgeKinds.includes('secondaryFront'),
     zoneName: (lot.zoning && lot.zoning.name) || null,
     use: 'dwelling',
+    buildingType: 'dwelling',
     ...design,
   };
-  const council = state === 'NSW' ? findCouncil(ruleSet && ruleSet.councils, lot.lga) : null;
+  // design.buildingType: 'dwelling' | 'secondary_dwelling' | 'outbuilding' (granny flat or shed rules, with the dwelling rules as the fallback)
+  if (design.buildingType && !design.use) inputs.use = design.buildingType;
+  const council = findCouncil(ruleSet && ruleSet.councils, lot.lga);
   const d = pickRulesDetailed(council, inputs, { fallbacks: (ruleSet && ruleSet.fallbacks) || {} });
-  if (!d.picked) return { setbacks: null, envelope: null, attempts: d.attempts };
-  return { setbacks: plainDeep({ ...d.picked, edgeKinds, inputs }), envelope: buildEnvelope(lot.boundary, lot.frontEdges || [], d.picked, { primaryEdge: addressedFrontEdge(lot) }), attempts: d.attempts };
+  const limits = inputs.buildingType && inputs.buildingType !== 'dwelling'
+    ? plainDeep(pickLimits(ruleSet && ruleSet.typeRules, { ...inputs, councilSlug: council ? council.lga_slug : null, councilName: council ? council.council : null, state }))
+    : null;
+  if (!d.picked) return { setbacks: null, envelope: null, attempts: d.attempts, limits };
+  return { setbacks: plainDeep({ ...d.picked, edgeKinds, inputs, limits }), envelope: buildEnvelope(lot.boundary, lot.frontEdges || [], d.picked, { primaryEdge: addressedFrontEdge(lot) }), attempts: d.attempts, limits };
 }

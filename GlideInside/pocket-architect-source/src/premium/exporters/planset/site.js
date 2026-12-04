@@ -24,6 +24,9 @@ import { groundLevel, envelopePoly, groundFootprintM2 } from './lot.js';
 import { drawRoomLabels } from './labels.js';
 import { ownSize } from '../../../portal/house-stats.js';
 import { existingBuildingsOf, EXISTING_LABEL } from '../../../site/existing-buildings.js';
+import { typeChecks } from '../../../site/fit-rear.js';
+
+const typeInfoOf = (project) => { try { return typeChecks(project); } catch { return { limits: null, checks: [], notes: { limitLine: '', sourceLine: '', notes: [] } }; } };
 
 /** The hatch of existing buildings: grey, at 135 degrees, so it never reads as the blue proposed hatch. */
 export const EXISTING_HATCH = { angle: 135, spacing: 1.5, width: 0.07, colour: [120, 124, 132] };
@@ -846,6 +849,7 @@ export function drawSite(doc, project, lot, { overAerial = false, turn = true, l
     const ds = lot.boundary.map((p) => G.dot(G.sub(p, f.a), n));
     return { frontage: G.dist(f.a, f.b) / 1000, depth: (Math.max(...ds) - Math.min(...ds)) / 1000 };
   })();
+  const ti = typeInfoOf(project);
   const kv = [
     ['Lot area', areaTxt],
     dimsLot ? ['Frontage / depth', `${dimsLot.frontage.toFixed(2)} / ${dimsLot.depth.toFixed(2)} m`] : null,
@@ -856,11 +860,14 @@ export function drawSite(doc, project, lot, { overAerial = false, turn = true, l
     ...(lsrc?.kv || []),
     ground0 ? null : ['Ground levels', 'None for this lot'],
     ['Setback check', cl.status === 'ok' ? 'Inside setbacks (indicative)' : cl.status === 'breach' ? 'Outside setbacks (indicative)' : 'Setbacks not loaded'],
+    ti.notes.limitLine ? ['Floor area limit', `${ti.notes.limitLine}${ti.checks.some((c) => c.kind === 'floorArea') ? ', not met' : ''}`] : null,
   ].filter(Boolean);
   const pavedSum = pavedSummary(project);
   const blocks = [legendBlock({ contours: gl.legend, paved: pavedSum.byMaterial, extra: overlayLegendItems(lot), ...drawnContext(lot), encroach: cl.status === 'breach', existing: exb.length > 0, drivesOff: drivewaysOff(project) })];
   if (schedule.length) blocks.push(scheduleBlock(schedule));
   const notes = ['Boundaries from the cadastre (DCDB), subject to survey.', 'Bearings are grid bearings. Lengths are in metres.', 'Setback lines and dimensions are indicative.', ...(drivewaysOff(project) ? [] : ['Driveway and crossover are typical values.'])];
+  if (ti.notes.sourceLine || lot?.setbacks?.ruleSourceText) notes.push(`Rule source: ${[lot?.setbacks?.ruleSourceText, ti.notes.sourceLine].filter(Boolean).join(' ')}`);
+  notes.push(...ti.notes.notes);
   if (floor) notes.push('Ground floor layout shown. Boundary distances are the shortest, in metres.');
   notes.push(ground0 ? gl.note : `No ground levels for this lot.${hullPoly.length ? ' Floor level is on an assumed datum.' : ''}`);
   if (overlayLegendItems(lot).length) notes.push('Site constraint overlays are indicative, from open government mapping. Check with council.', ...creditLines(legendEntries(lot)));

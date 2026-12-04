@@ -27,6 +27,7 @@ import { drawGroundLayer, streamMark, contourPen, levelsNote, fmtM } from '../pl
 import { levelsModel } from '../planset/levels.js';
 import { levelsSource } from '../planset/levels-source.js';
 import { siteAreaOf, fmtArea, lotIdLines } from './area.js';
+import { typeChecks } from '../../../site/fit-rear.js';
 
 export const SITE_SCALES = [100, 200, 250, 500, 1000, 2000];
 /** A lot that needs a scale smaller than this to fit is a large lot: the site plan shows the house and its surrounds and the key plan shows the lot. */
@@ -816,6 +817,7 @@ export function siteNotes(project, { aerial = false, sheet = null, focus = false
   if (aerial) out.push('The aerial underlay is reduced in resolution and is for orientation only. It is not for measurement. Cadastre drawn in red over the aerial.'.replace(lot?.source === 'upload' ? 'Cadastre drawn' : '', lot?.source === 'upload' ? 'Boundary drawn' : ''));
   if (lot?.setbacks) out.push(`Setbacks are indicative${lot.setbacks.council ? ` (${clean(lot.setbacks.council)})` : ''}. The sources, the figures provided and the items to confirm are on ${sheet ? `sheet ${sheet}` : 'the site analysis sheet'}. A figure marked check with council is not confirmed.`);
   else if (lot) out.push('Council setbacks are not loaded for this lot. The envelope is not shown.');
+  { let ti = null; try { ti = typeChecks(project); } catch { ti = null; } if (ti?.limits) out.push(...ti.notes.notes); } // limit not met, council guidance and under 450 m2 notes
   if (ground?.note) out.push(ground.note);
   else if (lot?.terrain || lot?.contours?.length) out.push(levelsNote(lot, { minor: 0.5 }));
   if (lot?.floorRL != null) out.push(`FFL ${lot.floorRL.toFixed(2)} m AHD ${lot.floorRLAuto ? `is assumed from the ground level at the ${buildingWord(project)}, not designed` : 'as set by the designer'}. NSL is the natural surface level from the terrain model at each ${buildingWord(project)} corner.`);

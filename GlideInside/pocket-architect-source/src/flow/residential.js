@@ -25,6 +25,7 @@ import { isPhoneMode } from '../phone/mode.js';
 import { planWithHouseSvg } from './phone-plan.js';
 import { MOVE_HINT } from '../phone/hint.js';
 import { isGrannyDesign } from '../model/granny-sizes.js';
+import { showTypePopups } from './type-popups.js';
 
 // The fit card's host side, shared by steps 3 and 4: the designs that are loaded (for the other sizes), a guide handed to the editor,
 // and send to a registered engineer.
@@ -656,6 +657,7 @@ function mountCheckStep(ctx, { catalogue, getHomes, want = {} }) {
   // Homeowner flow (owner 20/11/2026): no developer feasibility (profit, margin, debt) on Check it; it stays, collapsed, in the editor's summary panel.
   let preview = null;
   let disposed = false;
+  const typeSeen = new Set();
 
   function paint() {
     const s = checkSummary(store.project);
@@ -696,7 +698,7 @@ function mountCheckStep(ctx, { catalogue, getHomes, want = {} }) {
   return {
     el,
     nextLabel: 'Open the editor',
-    async onEnter() { await within(ensureFlowAerial(store), 6000); if (phone) { try { planAerial = await within(aerialOf(lotOf(store.project)), 6000) || null; } catch { planAerial = null; } } preview = await mount3dPreview(view, store, catalogue); if (disposed) preview?.dispose?.(); },
+    async onEnter() { await within(ensureFlowAerial(store), 6000); showTypePopups({ store, ctx, seen: typeSeen }).catch(() => { /* a popup never blocks the step */ }); if (phone) { try { planAerial = await within(aerialOf(lotOf(store.project)), 6000) || null; } catch { planAerial = null; } } preview = await mount3dPreview(view, store, catalogue); if (disposed) preview?.dispose?.(); },
     dispose() { disposed = true; off?.(); preview?.dispose?.(); fitCard.dispose(); },
   };
 }
