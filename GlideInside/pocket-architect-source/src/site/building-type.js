@@ -166,7 +166,7 @@ export function limitSourceText(limits) {
   else if (limits.floorAreaDefault) parts.push(`Floor area: default ${limits.floorAreaMaxM2} m2 (no confirmed council figure)`);
   if (limits.distanceRule) parts.push(`Distance from the house: ${sourceText(limits.distanceRule)}`);
   if (limits.lotRule) parts.push(`Lot size: ${sourceText(limits.lotRule)}`);
-  if (limits.heightRule) parts.push(`Height: ${sourceText(limits.heightRule)}`);
+  if (limits.heightRule && limits.state !== 'NSW') parts.push(`Height: ${sourceText(limits.heightRule)}`);
   if (limits.zoneAssumed) parts.push(ZONE_ASSUMED_TEXT.replace(/\.$/, ''));
   return parts.join('. ');
 }

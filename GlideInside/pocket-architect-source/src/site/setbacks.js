@@ -382,6 +382,16 @@ function pickDetailedBase(rulesForCouncil, input, options = {}) {
       const withValue = cands.find((x) => isNum(x.v.minM));
       if (withValue) slotPick[sl] = withValue; else if (sl === 'garage' && cands.length) slotPick[sl] = cands[0];
     }
+    // A council road setback replaces the QDC road setback provision (A1, corner lots included). Where the scheme gives a road setback
+    // smaller than the State second road value and no second road value of its own, the second road is not set back further than the
+    // main road: the scheme road setback is used, with the check with council flag.
+    if (inp.cornerLot === true && slotPick.front && slotPick.front.step.kind === 'council' && slotPick.secondaryFront && slotPick.secondaryFront.step.kind !== 'council'
+      && isNum(slotPick.front.v.minM) && slotPick.front.v.minM < slotPick.secondaryFront.v.minM) {
+      const f = slotPick.front.v;
+      slotPick.secondaryFront = { step: slotPick.front.step, v: { ...f, flag: 'check_with_council',
+        flagReason: 'The planning scheme road setback is used for the second road (no separate corner lot value found). Check with council.',
+        note: `${f.note ? `${f.note} ` : ''}Used for the second road of a corner lot: the scheme road setback replaces the QDC road setback, and no separate corner lot value was found. Check with council.` } };
+    }
     const need = ['front', 'side', 'rear'].concat(inp.cornerLot === true ? ['secondaryFront'] : []);
     const lacking = need.filter((sl) => !slotPick[sl] || !isNum(slotPick[sl].v.minM));
     if (lacking.length) {

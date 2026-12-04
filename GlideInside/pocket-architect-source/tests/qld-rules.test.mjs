@@ -195,3 +195,18 @@ test('QLD lot end to end: rule set loads the council provisions and the State de
   assert.equal(rs2.councils.length, 1);
   assert.equal(siteLotSetbacks(mk, rs2, { buildingHeightM: 4.5, storeys: 1 }).setbacks.front.minM, 4.5);
 });
+
+test('QLD corner lot: the second road is never set back further than a council road setback, and the State value stays a check with council estimate', () => {
+  const liv = pick('livingstone', { lotAreaM2: 600, cornerLot: true });
+  assert.equal(liv.front.minM, 3);
+  assert.equal(liv.secondaryFront.minM, 3, 'the scheme road setback replaces the QDC road setback for the second road');
+  assert.equal(liv.secondaryFront.flag, 'check_with_council');
+  assert.equal(pick('mackay', { lotAreaM2: 700, cornerLot: true }).secondaryFront.minM, 4.5);
+  assert.equal(pick('scenic-rim', { lotAreaM2: 800, cornerLot: true }).secondaryFront.minM, 3, 'a council corner value is kept');
+  const state = pick(null, { lotAreaM2: 700, cornerLot: true }).secondaryFront;
+  assert.equal(state.minM, 6);
+  assert.equal(state.flag, 'check_with_council');
+  assert.match(state.note, /estimate/);
+  assert.match(state.note, /24 m wide/);
+  assert.ok(!/[–—]/.test(state.note) && !/compliant/i.test(state.note));
+});

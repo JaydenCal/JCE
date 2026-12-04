@@ -262,10 +262,17 @@ const mp12Rules = () => {
     garage: null,
   });
   const cornerRule = mk('qld-qdc-mp12-002', r2.rules.find((r) => r.council === 'STATE' && r.field === 'cornerTruncation' && usable(r)) || front, {
-    secondaryFront: { minM: 6, basis: 'fixed', note: 'Corner lot secondary road frontage: 6 m assumed. MP1.2 Table A1 corner lot values were not read (a reduction may apply where the average lot depth is 24 m or less). Check with council.' },
+    secondaryFront: { minM: 6, basis: 'fixed', note: 'Corner lot secondary road frontage: 6 m, an estimate from council guides that quote MP1.2 A1 (Townsville, Goondiwindi Info Sheet 2, Rockhampton): 6 m to every road boundary, and to both roads on a corner lot 24 m wide or more. On a corner lot less than 24 m wide the second road uses MP1.2 Table A1, which was not read (Fraser Coast quotes 3 m), so a smaller setback may be allowed. Check with council.' },
     garage: null,
   });
-  cornerRule.status = 'secondary'; cornerRule.confidence = 'medium'; cornerRule.flag = 'check_with_council'; cornerRule.flagReason = GUIDANCE;
+  // MP1.2 Table A1 was not read: the 6 m is the general road setback that council guides apply to all road boundaries; always a check with council value
+  Object.assign(cornerRule, {
+    status: 'secondary', confidence: 'medium', flag: 'check_with_council', flagReason: 'Corner lot second road setback is an estimate (MP1.2 Table A1 not read). Check with council.',
+    document: 'Council guides quoting QDC MP1.2 A1: Townsville City Council (building near a boundary), Goondiwindi Regional Council Info Sheet 2, Rockhampton Regional Council siting fact sheet, Fraser Coast Regional Council building setbacks',
+    sourceUrl: 'https://www.tr.qld.gov.au/Plan-and-build/Building-and-home-improvements/Building-renovations-and-improvements/Building-near-a-boundary-or-infrastructure',
+    source_file: 'https://www.tr.qld.gov.au/Plan-and-build/Building-and-home-improvements/Building-renovations-and-improvements/Building-near-a-boundary-or-infrastructure',
+    clause: 'MP1.2 A1 (corner lots), Table A1 not read', quote: 'be 6m from all road boundaries, including corner lots and lots with multiple road or laneway frontages', edition: 'council guides read 05/12/2026; MP1.2 text 11/03/2010 not readable',
+  });
   const sideRule = mk('qld-qdc-mp12-003', sideRear, {
     side: { minM: null, basis: 'fixed', note: sideNote, bands: sbands },
     rear: { minM: null, basis: 'fixed', note: sideNote, bands: sbands },
