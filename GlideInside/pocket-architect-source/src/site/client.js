@@ -196,7 +196,7 @@ export const WIDE_SKIP_SPAN_M = 900;
 export const BIG_AERIAL_PX = 2048;
 export const AERIAL_TIMEOUT_MS = 25000;
 export const BIG_AERIAL_TIMEOUT_MS = 20000;
-export const WIDE_AERIAL_TIMEOUT_MS = 15000;
+export const WIDE_AERIAL_TIMEOUT_MS = 60000; // was 15 s: the wide aerial keeps loading in the background (the plan shows without it first, apply.js swaps it in); the server finishes and caches slow ones
 export const WIDE_SOFT_WAIT_MS = 2500; // the lot load waits this long for the optional wide aerial, then carries on and applies it when it lands
 
 /** The inner aerial request for a lot box: the finest resolution, or for a big lot one that keeps the picture to about 2048 px. */
@@ -363,7 +363,7 @@ export async function fetchSite(selection, { fetchImpl, signal, onStep, deferCon
   let aerialWide = null;
   let aerialWidePromise = null;
   if (aerial && spanM <= WIDE_SKIP_SPAN_M && left() >= MIN_AERIAL_MS) {
-    const wp = fetchAerial({ ...common, ...wideAerialParams(b, lot.state === 'NSW' ? WIDE_PX_NSW : WIDE_PX) }, { ...opts, timeoutMs: Math.min(aerialTimeoutMs || WIDE_AERIAL_TIMEOUT_MS, left()) }).catch((e) => { if (e?.name === 'AbortError') throw e; return null; });
+    const wp = fetchAerial({ ...common, ...wideAerialParams(b, lot.state === 'NSW' ? WIDE_PX_NSW : WIDE_PX) }, { ...opts, timeoutMs: aerialTimeoutMs || WIDE_AERIAL_TIMEOUT_MS }).catch((e) => { if (e?.name === 'AbortError') throw e; return null; });
     wp.catch(() => {});
     let timer = 0;
     const soft = new Promise((r) => { timer = setTimeout(() => r(undefined), wideWaitMs); });

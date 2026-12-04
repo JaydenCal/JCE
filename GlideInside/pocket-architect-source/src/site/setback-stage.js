@@ -2,6 +2,7 @@
 // envelope for the lot and keep them current as the design changes. Results go on site.lot.setbacks and site.lot.envelope
 // (docs/SITE_LOOKUP.md). They are derived data: they are written without an undo step and recomputed after undo or a design change.
 
+import { commonPropertyInfo } from './common-property.js';
 import { defaultEnvelope } from './default-setbacks.js';
 import { siteLotSetbacks } from './setbacks.js';
 import { loadRuleSet } from './setback-data.js';
@@ -133,6 +134,10 @@ export function attachSetbacks(store, { fetchImpl = null, base = null, delayMs =
   async function run() {
     timer = null;
     const lot = store.project.site?.lot;
+    if (lot && commonPropertyInfo(lot)) { // shared common property: house setbacks do not apply, and no default envelope is drawn
+      if (lot.setbacks || lot.envelope || lot.setbacksStatus !== 'common-property') { lot.setbacks = null; lot.envelope = null; lot.setbacksDefault = false; lot.setbacksKey = null; lot.setbacksStatus = 'common-property'; lot.setbacksAttempts = []; store.emit('project', { label: 'setbacks' }); }
+      return;
+    }
     if (lot?.source === 'builder' && (lot.setbacks || lot.envelope)) return; // the builder's own setbacks for this lot are never replaced by the council lookup
     if (!lot || !lot.frontageConfirmed || !(lot.frontEdges || []).length) {
       if (lot && (lot.setbacks || lot.envelope) && !lot.frontageConfirmed) setSilently(null, null, null, []);
