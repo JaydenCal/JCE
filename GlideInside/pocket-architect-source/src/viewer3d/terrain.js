@@ -19,7 +19,7 @@ import { addSiteExtras } from './site-extras.js';
 import { addConstraintTint } from './site-constraints.js';
 import { LAWN_COLOUR } from './site.js';
 import { planGrading, earthworks, clusterPolys, clipHalf } from './grading.js';
-import { deriveDriveway } from '../site/lotplan.js';
+import { deriveDriveway, deriveDriveways } from '../site/lotplan.js';
 import { getWays, wayGeometry } from '../site/pavedways.js';
 import { rowPoly } from '../commercial/layout.js';
 import { buildingsOf } from '../commercial/catalogue/buildings.js';
@@ -203,7 +203,7 @@ export function terrainModel(project, opts = {}) {
       } else if (!commercial) {
         const ways = [];
         if (fp) {
-          const dw = deriveDriveway(project);
+          for (const dw of deriveDriveways(project)) { // one driveway per garage door facing the street
           if (dw?.ok && dw.polygon?.length >= 3 && dw.centre?.length >= 2) {
             const o = dw.centre[0]; const e = dw.centre[dw.centre.length - 1];
             const l = Math.hypot(e.x - o.x, e.y - o.y) || 1;
@@ -213,6 +213,7 @@ export function terrainModel(project, opts = {}) {
             driveways.push({ polys: [dw.polygon, ...(dw.extraPolygons || [])], dir: { o: h, u: { x: (st.x - h.x) / l, y: (st.y - h.y) / l } } });
             if (dw.crossover?.polygon?.length > 3) for (const rv of reserves) { const ring = crossoverRing(dw.crossover.polygon, rv); if (ring) crossovers.push(ring); }
             ways.push(dw.wayId);
+          }
           }
         }
         // Roads and driveways drawn with the Driveway and road tool, beyond the derived driveway: paved planes of their own.
@@ -719,13 +720,13 @@ function elementSig(el, off) {
 const DIRTY_MAX_MM = 44000; // fds.js REACH_M (36 m) plus a pad band and the transition width: an element changes the ground no further than this
 function staticKeyOf(project, dims, dq) {
   const lot = project.site?.lot || {};
-  return JSON.stringify([lot.boundary, lot.layers, lot.frontEdges, lot.roads, gridId(lot.terrain), project.mode, project.site?.grading?.batter, dims, dq, !!project.site?.grading?.heat]);
+  return JSON.stringify([lot.boundary, lot.layers, lot.frontEdges, lot.roads, gridId(lot.terrain), project.mode, project.site?.grading?.batter, dims, dq, !!project.site?.grading?.heat, project.site?.drivewayOff === true]);
 }
 
 export function terrainKey(project, dims, detail = 1) {
   const lot = project.site?.lot || {};
   const c = project.commercial ? { ...project.commercial, finishes: undefined, name: undefined } : null;
-  return JSON.stringify([lot.boundary, lot.layers, lot.floorRL, lot.frontEdges, lot.roads, gridId(lot.terrain), project.mode, c, (project.levels || []).map((l) => [l.id, l.elevation, l.walls?.length, l.rooms?.length]), project.site?.grading, footprintBox(project), getWays(project), project.site?.driveway, dims, detail]);
+  return JSON.stringify([lot.boundary, lot.layers, lot.floorRL, lot.frontEdges, lot.roads, gridId(lot.terrain), project.mode, c, (project.levels || []).map((l) => [l.id, l.elevation, l.walls?.length, l.rooms?.length]), project.site?.grading, footprintBox(project), getWays(project), project.site?.driveway, project.site?.drivewayOff === true, dims, detail]);
 }
 
 export function addSiteTerrain(ctx, root, project, { texture = null, edgeColour = null, wideTexture = null, wideEdgeColour = null, showContours = false, detail = 1, bakeGround = false } = {}) {

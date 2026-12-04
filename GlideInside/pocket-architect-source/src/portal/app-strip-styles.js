@@ -45,6 +45,7 @@ const CSS = `
 .pas-catch{position:absolute;inset:0;z-index:20;cursor:grab;touch-action:none}.pas-catch:active{cursor:grabbing}
 .pas-warn{color:var(--ps-warning,#935800);font-weight:600}
 .pas-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media(min-width:900px) and (max-width:1439.98px),(min-width:900px) and (max-height:800px){.pas-modal-scrim{place-items:stretch end;padding:8px;background:rgba(16,18,22,.14)}.pas-modal{width:min(420px,38vw,100%);min-width:min(340px,100%);max-height:calc(100dvh - 16px);align-content:start}}
 @media(max-width:700px){.pas-brand strong{max-width:120px}.pas-btn .pas-label{display:none}.pas-btn--keep .pas-label{display:inline}}
 `;
 

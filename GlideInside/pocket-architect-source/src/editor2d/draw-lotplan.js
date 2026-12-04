@@ -5,7 +5,7 @@
 
 import { worldToScreen } from './math.js';
 import { layerOn } from './draw-site.js';
-import { roadReserve, deriveDriveway, clearances, buildingHull, orientedBox, garageDoor, inwardNormalOf } from '../site/lotplan.js';
+import { roadReserve, deriveDriveway, deriveDriveways, clearances, buildingHull, orientedBox, garageDoor, inwardNormalOf } from '../site/lotplan.js';
 import { lotOf } from '../model/placement.js';
 import { lotChecks } from '../site/lot-checks.js';
 import { schemeColours } from '../model/colour-schemes.js';
@@ -152,26 +152,28 @@ export function drawDriveway(ctx, st) {
   const lot = lotOf(st.project);
   if (!lot || !layerOn(lot, 'driveway')) return;
   if (st.project?.commercial?.siteWorks?.crossovers?.length) return; // a commercial lot draws its own crossover and drive (sitelayout.js), never the house driveway
-  const d = deriveDriveway(st.project);
-  if (!d?.ok || d.manual) return; // a driveway drawn with the Driveway and road tool is painted by draw-pave.js
+  const all = deriveDriveways(st.project); // one per garage door facing the street
+  if (!all.length || all[0].manual) return; // a driveway drawn with the Driveway and road tool is painted by draw-pave.js
   ctx.save();
-  polyPath(ctx, st, d.polygon);
-  ctx.fillStyle = 'rgba(205,205,205,0.9)';
-  ctx.fill();
-  ctx.strokeStyle = '#555';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-  polyPath(ctx, st, d.crossover.polygon);
-  ctx.fillStyle = 'rgba(160,160,160,0.7)';
-  ctx.fill();
-  ctx.stroke();
-  const m = d.centre[Math.floor(d.centre.length * 0.45)];
-  const s = S(st, m);
-  ctx.font = `600 10px ${st.theme.f.ui}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#444';
+  for (const d of all) {
+    polyPath(ctx, st, d.polygon);
+    ctx.fillStyle = 'rgba(205,205,205,0.9)';
+    ctx.fill();
+    ctx.strokeStyle = '#555';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    polyPath(ctx, st, d.crossover.polygon);
+    ctx.fillStyle = 'rgba(160,160,160,0.7)';
+    ctx.fill();
+    ctx.stroke();
+    const m = d.centre[Math.floor(d.centre.length * 0.45)];
+    const s = S(st, m);
+    ctx.font = `600 10px ${st.theme.f.ui}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#444';
   if (d.lengthMm * st.view.scale > 70) halo(ctx, 'DRIVEWAY', s.x, s.y, st.theme);
+  }
   ctx.restore();
 }
 

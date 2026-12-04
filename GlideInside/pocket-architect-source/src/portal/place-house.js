@@ -9,6 +9,7 @@
 // clockwise as seen on the plan; `mirrored: true` flips the house left to right first (a mirrored plan, still the same rooms).
 // Use `previewPlacement` while the person drags, and `placeHouse` inside store.apply to commit.
 
+import { catalogueRoofHint } from '../model/derived-roof.js';
 import { createLevel, uid } from '../model/schema.js';
 import { mirrorPlan } from '../model/ops.js';
 import { lowestLevel } from './house-stats.js';
@@ -103,6 +104,9 @@ export function placeHouse(project, house, pose = {}) {
   if (pose.mirrored) p.mirrored = true;
   const T = transformer(house, p);
   const record = { id: uid('pl'), houseName: house.name || 'House', pose: p, mirrored: !!pose.mirrored, levels: [], entityIds: [], wallIds: [], tankIds: [] };
+  // A catalogue shed's roof (type and pitch) is carried on the level roof: only its walls travel, the catalogue record does not (src/model/derived-roof.js).
+  const catHint = catalogueRoofHint(house);
+  const withHint = (r) => (catHint ? { ...r, catalogue: catHint } : r);
   const wasEmpty = !project.levels.some((l) => l.walls.length || l.rooms.length || l.furniture.length || l.stairs.length);
 
   const stairMap = new Map(); // a void sits on the level above its stair
@@ -110,12 +114,12 @@ export function placeHouse(project, house, pose = {}) {
     let target = project.levels.find((l) => sameElevation(l.elevation, src.elevation));
     let added = false;
     if (!target) {
-      target = createLevel({ name: src.name, elevation: src.elevation, height: src.height, roof: T.roof(structuredClone(src.roof)) });
+      target = createLevel({ name: src.name, elevation: src.elevation, height: src.height, roof: withHint(T.roof(structuredClone(src.roof))) });
       project.levels.push(target);
       added = true;
     } else if (!target.walls.length && !target.rooms.length) {
       // An empty level takes the house's roof and ceiling height; a level with content keeps its own.
-      target.roof = T.roof(structuredClone(src.roof));
+      target.roof = withHint(T.roof(structuredClone(src.roof)));
       target.height = src.height;
     }
     record.levels.push({ levelId: target.id, added });

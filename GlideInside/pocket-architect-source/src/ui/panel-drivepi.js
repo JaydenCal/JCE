@@ -4,6 +4,17 @@ import { h, clear } from './dom.js';
 import { button } from './panel-forms.js';
 import { setTool } from './toolstate.js';
 import { driveEditState, driveEditBlock } from '../site/drivepi.js';
+import { drivewaysOff, setDrivewaysOff } from '../site/driveway-switch.js';
+
+/** The Driveway switch (default ON): off removes the driveway and crossover from the plan, 3D, plan sets, quantities and cost. data-ps drive-switch. */
+export function driveSwitch(ctx, { onChange = null } = {}) {
+  const { store } = ctx;
+  const input = h('input', { type: 'checkbox', role: 'switch', checked: !drivewaysOff(store.project), dataset: { ps: 'drive-switch' }, 'aria-label': 'Driveway' });
+  input.checked = !drivewaysOff(store.project);
+  input.addEventListener('change', () => { store.apply(input.checked ? 'Driveway on' : 'Driveway off', (p) => { setDrivewaysOff(p, !input.checked); }); onChange?.(input.checked); });
+  const el = h('label', { class: 'ps-check', style: { display: 'flex', gap: '6px', alignItems: 'center' }, title: 'Off: no driveway or crossover on the plan, in 3D, on the plan sets, in site coverage or in the cost. Use it when a shed uses the existing driveway, or the client does not want one.' }, input, h('strong', null, 'Driveway'), h('span', { class: 'ps-hint', style: { margin: 0 } }, 'on / off'));
+  return { el, input, refresh: () => { input.checked = !drivewaysOff(store.project); } };
+}
 import { DRIVEPI_HINT } from '../editor2d/drivepi-controller.js';
 
 const RADII = [3, 6, 10];
@@ -18,6 +29,7 @@ export function drivePIPanel(ctx) {
     clear(root);
     const st = driveEditState(store.project);
     root.append(h('div', { class: 'ps-sel-title' }, h('strong', null, 'Driveway PIs')));
+    root.append(h('div', { class: 'ps-sec' }, driveSwitch(ctx, { onChange: () => render() }).el));
     if (!st.ok) {
       root.append(h('p', { class: 'ps-hint', dataset: { ps: 'drivepi-block' } }, driveEditBlock(st)));
       if (st.canDraw) root.append(h('div', { class: 'ps-sec' }, h('div', { class: 'ps-row', style: { gap: '6px', flexWrap: 'wrap' } },
@@ -48,6 +60,7 @@ export function driveSiteCard(ctx) {
   const { store } = ctx;
   return h('div', { class: 'ps-sec', dataset: { ps: 'drivepi-site-card' } },
     h('div', { class: 'ps-sec-title' }, 'Driveway'),
+    driveSwitch(ctx).el,
     h('div', { class: 'ps-row', style: { gap: '6px', flexWrap: 'wrap' } },
       button('Edit driveway PIs', () => setTool(store, 'drivepi'), { title: 'Add, move or delete the bend points (PIs) of the driveway. The garage door and kerb ends stay attached.' }),
       button('Reset to auto', () => { if (store.project.site?.driveway) store.apply('Reset driveway to auto', (p) => { delete p.site.driveway; }); }, { title: 'Drop your changes and bring the automatic driveway route back.' })));

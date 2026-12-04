@@ -55,11 +55,21 @@ import { contourLines, fillGaps, gridRange, smoothTerraces } from '../../src/sit
 import { clipPolygonsToBox } from '../../src/site/overlays.js';
 import { overlaySourcesFor } from './site-overlay-sources.js';
 import { createAerialTiles } from './aerial-tiles.js';
+import { planMosaic, MAX_ZOOM } from '../../src/site/tile-math.js';
 
 export const SERVICES = {
   nswLot: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Cadastre/MapServer/9',
+  // The same NSW lot layer (same fields) on the Spatial Services portal. maps.six left about 3 in 4 point queries hanging past 15 s on 02/12/2026
+  // while a repeat of the same query answered in 0.1 s: lot and neighbour queries are raced across both hosts (hedged, below).
+  nswLotAlt: 'https://portal.spatial.nsw.gov.au/server/rest/services/NSW_Land_Parcel_Property_Theme/FeatureServer/8',
   nswProperty: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Property/MapServer', // no longer used for search (its layers reject attribute queries); health probe only
   nswAddresses: 'https://portal.spatial.nsw.gov.au/server/rest/services/NSW_Geocoded_Addressing_Theme/FeatureServer/1',
+  // Two more NSW address sources on other systems (03/12/2026), raced with the AddressPoint layer when it is slow or failing (see searchNsw):
+  // the Spatial Services Address Location web service (structured: number, road, type, suburb; answers with coordinates, GDA94) and the
+  // NSW Planning Portal address typeahead (address text and property id; the property boundary gives the point). Neither needs a key.
+  nswAddressLocation: 'https://maps.six.nsw.gov.au/services/public/Address_Location',
+  nswPlanningAddress: 'https://api.apps1.nsw.gov.au/planning/viewersf/V1/ePlanningApi/address',
+  nswPlanningBoundary: 'https://api.apps1.nsw.gov.au/planning/viewersf/V1/ePlanningApi/boundary',
   nswLga: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_Administrative_Boundaries/MapServer/1',
   nswZoning: 'https://mapprod3.environment.nsw.gov.au/arcgis/rest/services/Planning/EPI_Primary_Planning_Layers/MapServer/2',
   nswRoads: 'https://portal.spatial.nsw.gov.au/server/rest/services/NSW_Transport_Theme/MapServer/5',
@@ -68,6 +78,7 @@ export const SERVICES = {
   nswDem: 'https://maps.six.nsw.gov.au/arcgis/rest/services/public/NSW_5M_Elevation/ImageServer',
   qldRoot: 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/PlanningCadastre/LandParcelPropertyFramework/MapServer',
   qldLot: 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/PlanningCadastre/LandParcelPropertyFramework/MapServer/4',
+  qldGeocoder: 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/Location/QldCompositeLocator/GeocodeServer',
   qldAddresses: 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/PlanningCadastre/LandParcelPropertyFramework/MapServer/0',
   qldLga: 'https://spatial-gis.information.qld.gov.au/arcgis/rest/services/PlanningCadastre/LandParcelPropertyFramework/MapServer/20',
   qldImagery: 'https://spatial-img.information.qld.gov.au/arcgis/rest/services/Basemaps/LatestStateProgram_AllUsers/ImageServer',
@@ -89,9 +100,11 @@ const ENRICH_TIMEOUT_MS = 5000;
 const NEIGHBOUR_TIMEOUT_MS = 4500; // per attempt (a GET, then a form POST), inside OPTIONAL_LAYER_MS
 // Lot budget (30/11/2026 incident: a lot lookup hung for 30 s and another threw in about 86 ms). The required parcel query gets REQUIRED_CALL_MS per
 // attempt and LOT_PHASE_MS in total; every optional layer (neighbours, roads, zoning, council) then runs in parallel and is cut off at
-// OPTIONAL_LAYER_MS, so /api/site/lot always answers inside about 20 s, with warnings naming whatever is missing.
-export const REQUIRED_CALL_MS = 8000;
-export const LOT_PHASE_MS = 12000;
+// OPTIONAL_LAYER_MS, so /api/site/lot always answers inside about 26 s, with warnings naming whatever is missing.
+export const REQUIRED_CALL_MS = 14000; // the whole hedged lot query (see HEDGE_*), not one attempt
+export const HEDGE_ATTEMPT_MS = 6000; // one attempt of a hedged query
+export const HEDGE_STAGGER_MS = 2000; // a fresh attempt starts this often, alternating hosts, until one answers // per attempt, always below LOT_PHASE_MS (NSW answered in 12.6 s for 11 Egret Court on 30/11/2026)
+export const LOT_PHASE_MS = 18000;
 export const OPTIONAL_LAYER_MS = 8000;
 export const SEARCH_MEM_MAX = 300; // per isolate LRU entries
 const NEIGHBOUR_M = 60;
@@ -104,6 +117,10 @@ export function neighbourDistance(requested, diagonalM) {
   return Math.min(NEIGHBOUR_MAX_M, Math.max(NEIGHBOUR_M, Math.round(0.15 * (Number.isFinite(diagonalM) ? diagonalM : 0))));
 }
 const MAX_SPAN_M = 2000;
+// A coarse picture (0.5 m per pixel or coarser, the plan set locality map) may cover up to 2,600 m: the locality box for a mid size lot came to
+// 2,073 m and was refused (Bathurst, 04/12/2026). The pixel count is still capped by the size limits.
+export const COARSE_MAX_SPAN_M = 2600;
+export const spanFor = (url) => (Number(url.searchParams.get('res')) >= 0.5 ? COARSE_MAX_SPAN_M : MAX_SPAN_M);
 const NODATA = -9999;
 const UA = 'PlanStudio-SiteLookup/1.0';
 
@@ -122,6 +139,24 @@ const deadline = (p, ms, what = 'upstream') => new Promise((resolve, reject) => 
   Promise.resolve(p).then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
   Promise.resolve(p).catch(() => {});
 });
+/**
+ * GDA94 to GDA2020 (ICSM conformal 7 parameter transformation, GRS80), so a point from a GDA94 service lands on the right lot in a GDA2020
+ * (EPSG:7844) lot query. The shift is about 1.8 m north east in NSW; on a narrow terrace lot that is the difference between two lots.
+ */
+export function gda94to2020(lon, lat) {
+  const a = 6378137, f = 1 / 298.257222101, e2 = f * (2 - f);
+  const rad = Math.PI / 180, sec = rad / 3600;
+  const ph = lat * rad, la = lon * rad;
+  const N = a / Math.sqrt(1 - e2 * Math.sin(ph) ** 2);
+  const X = N * Math.cos(ph) * Math.cos(la), Y = N * Math.cos(ph) * Math.sin(la), Z = N * (1 - e2) * Math.sin(ph);
+  const tx = 0.06155, ty = -0.01087, tz = -0.04019, rx = -0.0394924 * sec, ry = -0.0327221 * sec, rz = -0.0328979 * sec, sc = -0.009994e-6;
+  const k = 1 + sc;
+  const X2 = tx + k * (X + rz * Y - ry * Z), Y2 = ty + k * (-rz * X + Y + rx * Z), Z2 = tz + k * (ry * X - rx * Y + Z); // coordinate frame rotation convention (ICSM)
+  const p = Math.hypot(X2, Y2);
+  let ph2 = Math.atan2(Z2, p * (1 - e2));
+  for (let i = 0; i < 5; i++) { const N2 = a / Math.sqrt(1 - e2 * Math.sin(ph2) ** 2); ph2 = Math.atan2(Z2 + e2 * N2 * Math.sin(ph2), p); }
+  return { lon: Math.atan2(Y2, X2) / rad, lat: ph2 / rad };
+}
 const featuresOf = (body) => (Array.isArray(body?.features) ? body.features : []);
 const cleanRing = (r) => (Array.isArray(r) ? r.filter((q) => Array.isArray(q) && Number.isFinite(Number(q[0])) && Number.isFinite(Number(q[1]))).map((q) => [Number(q[0]), Number(q[1])]) : []);
 const sqlText = (s) => String(s).replace(/'/g, "''");
@@ -176,6 +211,26 @@ export function buildNswWhere(tokens) {
   return { prefix, words };
 }
 
+const NSW_ROAD_TYPE = /^(?:STREET|ROAD|AVENUE|DRIVE|COURT|LANE|PLACE|CRESCENT|PARADE|TERRACE|HIGHWAY|BOULEVARD|BOULEVARDE|CLOSE|WAY|CIRCUIT|ESPLANADE|TRACK|GROVE|CIRCLE|MEWS|SQUARE|PARKWAY|PROMENADE|QUAY|ARCADE|FREEWAY|MOTORWAY|RISE|WALK)$/;
+/**
+ * Search words (see searchWords) split for the NSW Address Location service: { number, road, type, suburb } or null when the text is not a
+ * plain "number road type suburb" address. A unit ("2/10", "Unit 2 10") keeps the house number only; number is '' for a street on its own. Pure.
+ */
+export function parseNswAddress(words) {
+  let w = (Array.isArray(words) ? words : []).map((x) => String(x).toUpperCase());
+  if (/^(?:UNIT|U|FLAT|SHOP|APT|SUITE)$/.test(w[0] || '') && w.length > 2) w = w.slice(2);
+  let number = '';
+  if (/^\d/.test(w[0] || '')) { number = w[0].split('/').pop(); w = w.slice(1); }
+  if (number && !/^\d{1,5}[A-Z]?(?:-\d{1,5}[A-Z]?)?$/.test(number)) return null;
+  const ti = w.findIndex((x, i) => i >= 1 && NSW_ROAD_TYPE.test(x));
+  if (ti < 1 || ti === w.length - 1) return null; // a road name, a road type and a suburb are all needed
+  const plain = (xs) => xs.every((x) => /^[A-Z][A-Z'-]*$/.test(x));
+  const road = w.slice(0, ti);
+  const suburb = w.slice(ti + 1);
+  if (!plain(road) || !plain(suburb)) return null;
+  return { number, road: road.join(' '), type: w[ti], suburb: suburb.join(' ') };
+}
+
 /** QLD Addresses where clause (mixed case address, so UPPER()), or null. */
 export function buildQldWhere(tokens) {
   const w = searchWords(tokens, 'QLD');
@@ -183,12 +238,12 @@ export function buildQldWhere(tokens) {
   return w.map((t) => (/^\d+[A-Z]?$/.test(t) ? `(UPPER(address) LIKE '${sqlText(t)} %' OR UPPER(address) LIKE '% ${sqlText(t)} %' OR UPPER(address) LIKE '%/${sqlText(t)} %')` : `UPPER(address) LIKE '%${sqlText(t)}%'`)).join(' AND ');
 }
 
-export function parseBbox(text) {
+export function parseBbox(text, maxSpan = MAX_SPAN_M) {
   const p = String(text || '').split(',').map(Number);
   if (p.length !== 4 || p.some((v) => !Number.isFinite(v))) throw new HttpError('BAD_REQUEST', 'bbox must be minE,minN,maxE,maxN in metres.');
   const [minE, minN, maxE, maxN] = p;
   if (!(maxE > minE) || !(maxN > minN)) throw new HttpError('BAD_REQUEST', 'bbox is empty.');
-  if (maxE - minE > MAX_SPAN_M || maxN - minN > MAX_SPAN_M) throw new HttpError('BAD_REQUEST', `That area is larger than ${MAX_SPAN_M} m. Site lookup is for single lots.`);
+  if (maxE - minE > maxSpan || maxN - minN > maxSpan) throw new HttpError('BAD_REQUEST', `That area is larger than ${maxSpan} m. Site lookup is for single lots.`);
   return { minE, minN, maxE, maxN };
 }
 
@@ -250,18 +305,18 @@ export function normalizeQuery(q) {
 }
 
 export function createSite({ store = null, fetchImpl, now = () => Date.now(), cache = null, searchMs = null, budgets = null } = {}) {
-  const B = { requiredCall: REQUIRED_CALL_MS, lotPhase: LOT_PHASE_MS, optional: OPTIONAL_LAYER_MS, ...(budgets || {}) }; // tests shorten these
+  const B = { requiredCall: REQUIRED_CALL_MS, lotPhase: LOT_PHASE_MS, optional: OPTIONAL_LAYER_MS, hedgeAttempt: HEDGE_ATTEMPT_MS, hedgeStagger: HEDGE_STAGGER_MS, ...(budgets || {}) }; // tests shorten these
   const doFetch = fetchImpl || ((...a) => globalThis.fetch(...a));
   const bytesCache = cache || createCache({ now });
   const iso = () => new Date(now()).toISOString();
 
   // Upstream calls ----------------------------------------------------------------------------------------------------------------
-  async function upstream(url, params, { as = 'json', timeoutMs = 25000, retries = 1, post = false } = {}) {
+  async function upstream(url, params, { as = 'json', timeoutMs = 25000, retries = 1, post = false, signal: outer = null } = {}) {
     const full = params && !post ? `${url}?${new URLSearchParams(params)}` : url;
     let last = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
-        const res = await deadline(doFetch(full, { ...(post ? { method: 'POST', body: new URLSearchParams(params).toString() } : {}), headers: { 'user-agent': UA, accept: as === 'json' ? 'application/json' : '*/*', ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined }), timeoutMs + 1000, 'upstream fetch'); // a fetch that ignores its abort signal still cannot hang the request
+        const res = await deadline(doFetch(full, { ...(post ? { method: 'POST', body: new URLSearchParams(params).toString() } : {}), headers: { 'user-agent': UA, accept: as === 'json' ? 'application/json' : '*/*', ...(post ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) }, signal: (() => { const t = typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined; return outer && t && typeof AbortSignal.any === 'function' ? AbortSignal.any([t, outer]) : outer || t; })() }), timeoutMs + 1000, 'upstream fetch'); // a fetch that ignores its abort signal still cannot hang the request
         if (!res.ok) {
           last = new Error(`HTTP ${res.status}`);
           if (res.status < 500 && res.status !== 429) break;
@@ -296,8 +351,71 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     throw new HttpError('SITE_UPSTREAM', 'A government map service did not answer. Try again soon, or keep drawing without a lot.', { detail: String(last?.message || last).slice(0, 200), timedOut });
   }
 
+  /**
+   * Hedged query: the government layers sometimes leave a request hanging while an identical one answers at once (maps.six, 02/12/2026). A fresh
+   * attempt starts every staggerMs, alternating over `urls` (mirrors of one layer), each with its own attemptMs; the first good answer wins and the
+   * call fails only when every attempt has failed or totalMs has passed. The losers finish quietly on their own timeouts.
+   */
+  // `needFeatures`: an answer with an empty features array only wins once every mirror has said so (a lagging mirror must not hide a real lot).
+  function hedged(urls, params, { totalMs = B.requiredCall, attemptMs = B.hedgeAttempt, staggerMs = B.hedgeStagger, post = false, needFeatures = false, as = 'json' } = {}) {
+    return new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      let done = false;
+      let running = 0;
+      let started = 0;
+      let quick = 0; // immediate relaunches after fast failures, capped so a failing service is never hammered
+      let last = null;
+      const emptyFrom = new Set();
+      // A request the service rejects outright (HTTP 4xx other than 429, or an ArcGIS error code other than 5xx/429) fails the same way every time.
+      const fatal = (e) => /\b(?:HTTP|service error) (?!429)4\d\d\b/.test(String(e?.extra?.detail || e?.message || ''));
+      const timers = [];
+      const ctls = []; // the losers are aborted when one attempt wins, so a large body (a DEM TIFF) is never downloaded twice
+      const finish = (fn, v) => { if (done) return; done = true; timers.forEach(clearTimeout); for (const c of ctls) { try { c.abort(); } catch { /* gone */ } } fn(v); };
+      const launch = () => {
+        if (done) return;
+        const left = totalMs - (Date.now() - t0);
+        if (left < 300) return;
+        const url = urls[started % urls.length];
+        started += 1;
+        running += 1;
+        const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+        if (ctl) ctls.push(ctl);
+        upstream(url, params, { timeoutMs: Math.min(attemptMs, left), retries: 0, post, as, signal: ctl?.signal || null }).then((body) => {
+          running -= 1;
+          if (needFeatures && Array.isArray(body?.features) && !body.features.length) {
+            emptyFrom.add(url);
+            if (emptyFrom.size >= new Set(urls).size) finish(resolve, body);
+            else if (!done && running === 0 && quick < urls.length) { quick += 1; launch(); }
+            return;
+          }
+          finish(resolve, body);
+        }, (e) => {
+          last = e;
+          running -= 1;
+          if (done) return;
+          if (fatal(e)) { finish(reject, e); return; }
+          if (running === 0 && totalMs - (Date.now() - t0) < 300) finish(reject, last);
+          else if (running === 0 && quick < urls.length) { quick += 1; launch(); } // failed fast: one more try now, then only on the stagger
+        });
+      };
+      launch();
+      for (let k = staggerMs; k < totalMs; k += staggerMs) { const t = setTimeout(launch, k); t.unref?.(); timers.push(t); }
+      const end = setTimeout(() => finish(reject, last || Object.assign(new Error(`hedged query took longer than ${totalMs} ms`), { timedOut: true })), totalMs);
+      end.unref?.();
+      timers.push(end);
+    });
+  }
+
   async function rateLimit(request, kind) {
     if (!store?.hitRate) return;
+    try { await rateLimitInner(request, kind); } catch (e) {
+      if (e instanceof HttpError) throw e;
+      // The limit store failing (D1 busy) never fails the lookup itself: the request goes ahead unlimited and the failure is logged.
+      console.warn(`[site] rate limit store failed: ${String(e?.message || e).slice(0, 120)}`);
+    }
+  }
+
+  async function rateLimitInner(request, kind) {
     const ip = clientIp(request);
     const [max, win] = LIMITS[kind];
     const nowMs = now();
@@ -339,6 +457,16 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   }
 
   // Search --------------------------------------------------------------------------------------------------------------------------
+  // Obvious suburb hints when the search names no state or postcode: only unambiguous major localities.
+  const QLD_PLACES = new Set(['TOWNSVILLE', 'BRISBANE', 'CAIRNS', 'YANDINA', 'MACKAY', 'ROCKHAMPTON', 'BUNDABERG', 'TOOWOOMBA', 'IPSWICH', 'MAROOCHYDORE', 'NOOSA', 'HERVEY', 'GLADSTONE', 'KIRWAN', 'PORT DOUGLAS', 'MOUNT ISA', 'REDCLIFFE', 'CABOOLTURE', 'LOGAN']);
+  const NSW_PLACES = new Set(['SYDNEY', 'NEWCASTLE', 'WAUCHOPE', 'TAMWORTH', 'GUNNEDAH', 'WOLLONGONG', 'GRAFTON', 'PARRAMATTA', 'DUBBO', 'ARMIDALE', 'KEMPSEY', 'NARRABRI', 'MACKSVILLE', 'PORT MACQUARIE', 'COFFS HARBOUR', 'WAGGA', 'ORANGE', 'BATHURST']);
+  function softState(tokens) {
+    const t = tokens.map((x) => String(x).toUpperCase());
+    const hit = (set) => t.some((x, i) => set.has(x) || set.has(`${x} ${t[i + 1] || ''}`.trim()));
+    const q = hit(QLD_PLACES);
+    const n = hit(NSW_PLACES);
+    return q && !n ? 'QLD' : n && !q ? 'NSW' : null;
+  }
   function searchTokens(q) {
     return q.toUpperCase().replace(/[,.]/g, ' ').replace(/[^A-Z0-9'/\- ]/g, ' ').split(/\s+/).filter(Boolean);
   }
@@ -351,45 +479,200 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   const SEARCH_GRACE_MS = 1200;
   const byLen = (x, y) => x.label.length - y.label.length || x.label.localeCompare(y.label); // shortest first: closest to what was typed
   // The NSW addressing service is slow on a cold prefix query (7 s seen live), so the prefix gets a long budget and one retry.
-  const SEARCH_TIMEOUT_MS = searchMs?.prefix ?? 6500;
-  const SEARCH_FALLBACK_MS = searchMs?.fallback ?? 3500;
+  const SEARCH_TIMEOUT_MS = searchMs?.prefix ?? 2000;
+  const SEARCH_FALLBACK_MS = searchMs?.fallback ?? 2500; // 2500 (03/12/2026, was 1200): the near number probes missed the budget live and the search said "slow"
+  // 12000 (03/12/2026; 8000 on 03/12, 4000 before): the browser waits 16 s (SEARCH_TIMEOUT_MS in src/site/client.js), so the whole search may use
+  // 12 s of it. That is only reached when every NSW source is slow at once: the sources are raced and the first exact answer is returned.
+  const SEARCH_BUDGET_MS = searchMs?.budget ?? 12000;
+  const SEARCH_HEDGE_MS = searchMs?.hedge ?? 400; // the AddressPoint layer answers in about 0.1 s when it is well; past this the other NSW sources start
+  const NSW_ALT_ATTEMPT_MS = searchMs?.altAttempt ?? 5000; // one attempt at a secondary source (a fresh attempt starts every 1.5 s)
   const STREET_PROBES = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100];
   const NEAR_STEPS = 8;
   async function searchNsw(tokens, st) {
+    const t0nsw = Date.now();
+    // A fallback never runs past the whole search budget (less a margin), however long the prefix query took: a late answer would be cut off as "failed".
+    const fb = () => Math.max(300, Math.min(SEARCH_FALLBACK_MS, SEARCH_BUDGET_MS - (Date.now() - t0nsw) - 250));
     const w = buildNswWhere(tokens);
     if (!w) return [];
-    const run = (where, timeoutMs = SEARCH_TIMEOUT_MS, n = '8', retries = 0) => upstream(`${SERVICES.nswAddresses}/query`, {
+    let settled = false; // set once this search has its answer: a primary attempt that fails later must not mark the answer as partial
+    // Hedged (see hedged()): the addressing service leaves some queries hanging while a repeat answers in about 0.1 s (02/12/2026). The prefix query
+    // (retries 1) gets most of the search budget with a fresh attempt every 0.7 s; the short fallbacks get a second attempt halfway through.
+    const run = (where, timeoutMs = SEARCH_TIMEOUT_MS, n = '8', retries = 0) => hedged([`${SERVICES.nswAddresses}/query`], {
       f: 'json', where, outFields: 'address', returnGeometry: 'true', outSR: '4326', resultRecordCount: n,
-    }, { timeoutMs, retries }).catch(() => { st.partial = true; return { features: [], failed: true }; });
-    const toRows = (body) => (body.features || []).filter((f) => f.geometry && Number.isFinite(f.geometry.x) && f.attributes?.address).map((f) => ({
-      label: `${titleCase(f.attributes.address)} NSW`, state: 'NSW', lon: round(f.geometry.x, 6), lat: round(f.geometry.y, 6),
+    }, retries ? { totalMs: Math.max(timeoutMs, SEARCH_BUDGET_MS - 600), attemptMs: Math.max(timeoutMs, SEARCH_BUDGET_MS - 600), staggerMs: 1500 } : { totalMs: timeoutMs, attemptMs: timeoutMs, staggerMs: Math.max(300, Math.round(timeoutMs / 2)) })
+      // Only the main prefix query failing means the service is not answering ("slow, try again"). A slow fallback (the every-word LIKE scans)
+      // is not a failure of the search: when nothing else turned up, the answer is "no match" (live 03/12/2026: three missing addresses said "slow").
+      .catch(() => { if (retries && !settled) st.nswPartial = true; return { features: [], failed: true }; });
+    const toRows = (body) => (Array.isArray(body?.features) ? body.features : []).filter((f) => f && f.geometry && inNsw(Number(f.geometry.x), Number(f.geometry.y)) && typeof f.attributes?.address === 'string' && f.attributes.address).map((f) => ({
+      label: `${titleCase(f.attributes.address)} NSW`, state: 'NSW', lon: round(Number(f.geometry.x), 6), lat: round(Number(f.geometry.y), 6),
     }));
     const words = searchWords(tokens, 'NSW');
     const streetOnly = !/^\d/.test(words[0] || '') && words.length >= 2;
     if (streetOnly) st.streetOnly = true;
     // A prefix query that times out is tried once more (the service is usually warm by then).
-    const first = await run(w.prefix, SEARCH_TIMEOUT_MS, '8', 1);
-    const pre = toRows(first).sort(byLen);
-    if (pre.length) { st.partial = false; return pre; }
-    if (first.failed) { st.unavailable = true; return []; } // the service is not answering: the caller reports "slow", not "not found"
-    const nearP = streetOnly ? streetProbe(words, run) : nearNumbers(words, run);
-    const anyP = w.words !== w.prefix ? run(w.words, SEARCH_FALLBACK_MS).then(toRows) : Promise.resolve([]);
-    const [near, any] = await Promise.all([nearP.then((b) => b.flatMap(toRows)), anyP]);
+    // THREE SOURCES, RACED (03/12/2026). The AddressPoint layer alone was a single point of failure: it hangs, takes 4 to 21 s cold, and at times
+    // answers every query with error 500 "Error performing query operation" (seen live 03/12/2026 for LIKE, = and range queries alike). When it has
+    // not answered well within SEARCH_HEDGE_MS, the Address Location service and the Planning Portal typeahead are asked too; the first source with
+    // an exact (validated) address wins. A healthy AddressPoint answer (rows or none) is final and keeps the fallbacks below exactly as before.
+    const firstP = run(w.prefix, SEARCH_TIMEOUT_MS, '8', 1);
+    let first = null; // the primary's body once it has answered
+    let loc = null; // the Address Location answer once it has arrived
+    firstP.then((b) => { first = b; });
+    const none = { rows: [], failed: true };
+    const gate = Promise.race([firstP, new Promise((res) => { const t = setTimeout(res, SEARCH_HEDGE_MS); t.unref?.(); })]).then((b) => !b || !!b.failed);
+    const left = () => Math.max(500, SEARCH_BUDGET_MS - (Date.now() - t0nsw) - 700);
+    const locP = gate.then((go) => (go ? nswLocation(words, left()) : none)).catch(() => none);
+    const planP = gate.then((go) => (go ? nswPlanning(words, left()) : none)).catch(() => none);
+    locP.then((v) => { loc = v; });
+    const won = await new Promise((res) => {
+      let open = 3;
+      const seen = (v) => { if (v.rows.length) res(v); else if (--open === 0) res(null); };
+      firstP.then((b) => { const rows = toRows(b).sort(byLen); if (rows.length) res({ rows, src: 'addresspoint' }); else if (!b.failed) res(null); else seen(none); });
+      locP.then(seen);
+      planP.then(seen);
+      // Address Location found the street in the typed suburb but not the number: the primary gets a short grace only, then the street is offered.
+      locP.then((v) => { if (v.street) { const t = setTimeout(() => res(null), SEARCH_GRACE_MS); t.unref?.(); } });
+    });
+    if (won) { settled = true; st.nswPartial = false; st.nswSource = won.src; return won.rows.slice(0, 8); }
+    if (!first || first.failed) {
+      settled = true;
+      // The primary is not answering. A street the Address Location service confirmed is offered as a street row (never cached: st.nswPartial);
+      // otherwise the caller reports "slow", not "not found".
+      if (loc?.street) { st.nswPartial = true; st.nswSource = 'location'; return [loc.street]; }
+      st.nswFailed = true;
+      return [];
+    }
+    // Every fallback runs at once (never chained) and all of them are short; the overall search budget caps the lot.
+    const TYPES = new Set(Object.values(ABBREV));
+    const core = words.filter((x) => !/^\d/.test(x) && !TYPES.has(x));
+    // The indexed fallbacks (near numbers, street probe, number and street alone) normally answer in well under a second. When one of them
+    // times out and nothing was found, the service is overloaded (22 searches at once gave 6 false "no match", 04/12/2026): say "slow", not "no match".
+    let fastFail = false;
+    const runFast = (...a) => run(...a).then((b) => { if (b?.failed) fastFail = true; return b; });
+    const nearP = streetOnly ? streetProbe(words, runFast, fb) : nearNumbers(words, runFast, fb);
+    const anyP = w.words !== w.prefix ? run(w.words, fb()).then(toRows) : Promise.resolve([]);
+    const looseP = core.length >= 2 ? run(core.map((x) => `address LIKE '%${sqlText(x)}%'`).join(' AND '), fb(), '8').then(toRows) : Promise.resolve([]);
+    // The typed suburb is often not the address's own locality ("32 Henrys Lane Tamworth" is in Hallsville): the number and street alone is a fast
+    // prefix (indexed) query, answers in the typed suburb come first. The every-word fallbacks above are slow LIKE scans that often miss the budget.
+    const ti = words.findIndex((x) => STREET_WORD.test(x));
+    const place = ti >= 0 ? words.slice(ti + 1).map((x) => String(x).toUpperCase()) : [];
+    const streetP = ti >= 1 && place.length && /^\d/.test(words[0])
+      ? runFast(`address LIKE '${sqlText(words.slice(0, ti + 1).join(' '))} %'`, fb(), '8').then(toRows)
+        .then((rows) => {
+          // Answers in the typed suburb only; when there are none, the street is accepted only if it exists in one suburb alone ("32 Henrys Lane
+          // Tamworth" is Hallsville). A street in many suburbs is not guessed at (15 Bridge Street Wauchope offered Lake Tabourie and Tempe, 03/12/2026).
+          const inPlace = rows.filter((r) => place.every((x) => r.label.toUpperCase().includes(x)));
+          if (inPlace.length) return inPlace;
+          const locality = (r) => r.label.toUpperCase().replace(/\s+NSW$/, '').split(String(words[ti]).toUpperCase()).slice(1).join(' ').trim();
+          return new Set(rows.map(locality)).size === 1 ? rows : [];
+        })
+      : Promise.resolve([]);
+    const [street0, near, any, loose] = await Promise.all([streetP, nearP.then((b) => b.flatMap(toRows)), anyP, looseP]);
     const seen = new Set();
-    return [...near, ...any].filter((r) => !seen.has(r.label) && seen.add(r.label)).slice(0, 8);
+    // The every-word scans match the number anywhere ("25" in "295A Beardy Street" or a unit number): keep only rows whose house number is the
+    // one typed, so "25 Beardy Street Armidale" never offers 92 or 295A Beardy Street (live 03/12/2026).
+    const num = /^\d/.test(words[0] || '') ? String(words[0]).toUpperCase() : null;
+    const sameNum = (r) => !num || new RegExp(`^(?:[^,]*/)?${num.replace(/[^0-9A-Z]/g, '')}\\b`, 'i').test(r.label);
+    const all = [...street0, ...near, ...any.filter(sameNum), ...loose.filter(sameNum)].filter((r) => !seen.has(r.label) && seen.add(r.label)).slice(0, 8);
+    if (!all.length) { if (fastFail) st.nswPartial = true; return []; }
+    // A street level result next to the real neighbouring addresses: "Bridge Street Wauchope NSW (pick your block on the map)".
+    const street = all[0].label.replace(/^(?:(?:unit|u|flat|shop|lot)\s*\S+\s*,?\s*)?(?:\d+[a-z]?\/)?\d+[a-z]?(?:-\d+[a-z]?)?\s+/i, '');
+    const streetRow = { ...all[0], label: `${street} (pick your block on the map)`, street: true };
+    return streetOnly ? [streetRow, ...all].slice(0, 8) : [...all, streetRow].slice(0, 8);
+  }
+
+  const inNsw = (lon, lat) => Number.isFinite(lon) && Number.isFinite(lat) && lon > 140.5 && lon < 160 && lat > -38 && lat < -28;
+  const upText = (v) => String(v ?? '').toUpperCase().replace(/\s+/g, ' ').trim();
+
+  /**
+   * NSW Address Location web service (maps.six, not ArcGIS): one structured request, coordinates in the answer (GDA94, within 2 m of GDA2020).
+   * The service is fuzzy (it returns the closest house number, or another suburb with the same postcode), so every row is checked here: same road
+   * name and type, the same house number, and the typed suburb unless the service says it fell back to the suburb's postcode (the label always
+   * carries the real suburb). Answers { rows, street?, failed }: `street` is a street row when the road exists in the typed suburb. Never throws.
+   */
+  async function nswLocation(words, totalMs) {
+    const p = parseNswAddress(words);
+    if (!p) return { rows: [], failed: true };
+    let body;
+    try {
+      body = await hedged([SERVICES.nswAddressLocation], { houseNumber: p.number, roadName: p.road, roadType: p.type, suburb: p.suburb, postCode: '', projection: 'EPSG:4326' },
+        { totalMs, attemptMs: Math.min(totalMs, NSW_ALT_ATTEMPT_MS), staggerMs: 1500 });
+    } catch { return { rows: [], failed: true }; }
+    const res = body?.addressResult;
+    if (!res || typeof res !== 'object') return { rows: [], failed: true };
+    const viaPostcode = (Array.isArray(res.searchMethod?.methodDescriptions) ? res.searchMethod.methodDescriptions : []).some((x) => /postcode/i.test(String(x)));
+    const list = (Array.isArray(res.addresses) ? res.addresses : []).map((a) => {
+      if (!a || typeof a !== 'object') return null;
+      const r = { num: upText(a.houseNumberString).replace(/ /g, ''), road: upText(a.roadName), type: upText(a.roadType), suburb: upText(a.suburbName), lon: Number(a.addressPoint?.centreX), lat: Number(a.addressPoint?.centreY) };
+      return r.road === p.road && r.type === p.type && r.suburb && inNsw(r.lon, r.lat) ? r : null;
+    }).filter(Boolean);
+    const row = (a) => { const g = gda94to2020(a.lon, a.lat); return { label: `${titleCase([a.num, a.road, a.type, a.suburb].filter(Boolean).join(' '))} NSW`, state: 'NSW', lon: round(g.lon, 6), lat: round(g.lat, 6) }; };
+    const here = list.find((a) => a.suburb === p.suburb);
+    const street = here ? { ...row({ ...here, num: '' }), label: `${titleCase(`${here.road} ${here.type} ${here.suburb}`)} NSW (pick your block on the map)`, street: true } : null;
+    const seen = new Set();
+    const uniq = (rows) => rows.filter((r) => !seen.has(r.label) && seen.add(r.label));
+    if (!p.number) { // a street on its own: the street row, then the first addresses on it
+      const rows = uniq(list.filter((a) => a.suburb === p.suburb && a.num).map(row)).slice(0, 6);
+      return { rows: street ? [street, ...rows] : [], street, failed: false, src: 'location' };
+    }
+    const rows = uniq(list.filter((a) => a.num === p.number && (a.suburb === p.suburb || viaPostcode)).map(row)).sort(byLen);
+    return { rows, street, failed: false, src: 'location' };
+  }
+
+  /**
+   * NSW Planning Portal address typeahead (api.apps1.nsw.gov.au, a different system again): address text and a property id; the point is an
+   * interior point of the property boundary (a second request per property, web mercator). The typeahead is fuzzy, so only addresses that START
+   * with the typed words are kept (the same rule as the AddressPoint prefix query). Answers { rows, failed }. Never throws.
+   */
+  async function nswPlanning(words, totalMs) {
+    const flat = (t) => upText(String(t).replace(/[,/]/g, ' '));
+    const typed = flat(words.join(' '));
+    if (typed.length < 5 || !typed.includes(' ')) return { rows: [], failed: true };
+    const t0 = Date.now();
+    let list;
+    try {
+      list = await hedged([SERVICES.nswPlanningAddress], { a: words.join(' '), noOfRecords: '8' }, { totalMs: Math.max(500, Math.round(totalMs * 0.6)), attemptMs: Math.min(totalMs, NSW_ALT_ATTEMPT_MS), staggerMs: 1500 });
+    } catch { return { rows: [], failed: true }; }
+    if (!Array.isArray(list)) return { rows: [], failed: true };
+    const hits = [];
+    for (const it of list) {
+      const text = upText(it?.address).replace(/\s+\d{4}$/, '');
+      const id = Number(it?.propId);
+      if (text && Number.isInteger(id) && id > 0 && flat(text).startsWith(typed) && !hits.some((h) => h.text === text)) hits.push({ text, id });
+      if (hits.length >= 4) break;
+    }
+    if (!hits.length) return { rows: [], failed: false, src: 'planning' };
+    const pointOf = async (id) => {
+      const body = await upstream(SERVICES.nswPlanningBoundary, { id: String(id), Type: 'property' }, { timeoutMs: Math.max(500, Math.min(NSW_ALT_ATTEMPT_MS, totalMs - (Date.now() - t0))), retries: 1 });
+      const g = (Array.isArray(body) ? body : [])[0]?.geometry;
+      const wkid = Number(g?.spatialReference?.wkid ?? g?.spatialReference?.latestWkid);
+      if (!g || ![3857, 102100, 900913].includes(wkid)) return null;
+      const polys = ringsToPolygons((Array.isArray(g.rings) ? g.rings : []).map(cleanRing).filter((r) => r.length >= 4));
+      if (!polys.length) return null;
+      polys.sort((x, y) => polygonArea(y) - polygonArea(x));
+      const pt = interiorPoint(polys[0].outer, polys[0].holes);
+      if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) return null;
+      const lon = (pt[0] / 6378137) * (180 / Math.PI);
+      const lat = (2 * Math.atan(Math.exp(pt[1] / 6378137)) - Math.PI / 2) * (180 / Math.PI);
+      return inNsw(lon, lat) ? { lon, lat } : null;
+    };
+    const ids = [...new Set(hits.map((h) => h.id))];
+    const pts = new Map(await Promise.all(ids.map((id) => pointOf(id).catch(() => null).then((pt) => [id, pt]))));
+    const rows = hits.filter((h) => pts.get(h.id)).map((h) => ({ label: `${titleCase(h.text)} NSW`, state: 'NSW', lon: round(pts.get(h.id).lon, 6), lat: round(pts.get(h.id).lat, 6) })).sort(byLen);
+    return { rows, failed: !rows.length, src: 'planning' };
   }
 
   // Street name only (no house number): the layer is only indexed on the start of the address, so probe common numbers on that street.
-  async function streetProbe(words, run) {
+  async function streetProbe(words, run, fb = () => SEARCH_FALLBACK_MS) {
     const rest = sqlText(words.join(' '));
     const found = [];
     const t0 = Date.now();
     let i = 0;
     const worker = async () => {
-      while (i < STREET_PROBES.length && found.length < 6 && Date.now() - t0 < SEARCH_FALLBACK_MS) {
+      while (i < STREET_PROBES.length && found.length < 6 && Date.now() - t0 < fb()) {
         const k = STREET_PROBES[i++];
-        const body = await run(`address LIKE '${k} ${rest}%'`, SEARCH_FALLBACK_MS, '1');
-        if ((body.features || []).length) found.push({ k, body });
+        const body = await run(`address LIKE '${k} ${rest}%'`, fb(), '1');
+        if (Array.isArray(body?.features) && body.features.length) found.push({ k, body });
       }
     };
     await Promise.all([worker(), worker(), worker()]);
@@ -397,7 +680,7 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   }
 
   // Same street, nearest house numbers first (an address that does not exist, e.g. 30 Henrys Lane, shows 29 and 31).
-  async function nearNumbers(words, run) {
+  async function nearNumbers(words, run, fb = () => SEARCH_FALLBACK_MS) {
     if (words.length < 2 || !/^\d+$/.test(words[0])) return [];
     const n = Number(words[0]);
     const rest = sqlText(words.slice(1).join(' '));
@@ -410,26 +693,97 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     const t0 = Date.now();
     let i = 0;
     const worker = async () => {
-      while (i < order.length && found.length < 4 && Date.now() - t0 < SEARCH_FALLBACK_MS) {
+      while (i < order.length && found.length < 4 && Date.now() - t0 < fb()) {
         const k = order[i++];
-        const body = await run(`address LIKE '${k} ${rest}%'`, SEARCH_FALLBACK_MS, '2');
-        if ((body.features || []).length) found.push({ k, body });
+        const body = await run(`address LIKE '${k} ${rest}%'`, fb(), '2');
+        if (Array.isArray(body?.features) && body.features.length) found.push({ k, body });
       }
     };
     await Promise.all([worker(), worker()]);
     return found.sort((a, b) => Math.abs(a.k - n) - Math.abs(b.k - n)).map((x) => x.body);
   }
 
-  async function searchQld(tokens, st, timeoutMs = SEARCH_TIMEOUT_MS) {
-    const where = buildQldWhere(tokens);
-    if (!where) return [];
-    const body = await upstream(`${SERVICES.qldAddresses}/query`, {
-      f: 'json', where, outFields: 'address,locality', returnGeometry: 'true', outSR: '7844', resultRecordCount: '8',
-    }, { timeoutMs, retries: 0 }).catch(() => { st.partial = true; return { features: [] }; });
-    return (body.features || []).filter((f) => f.geometry && f.attributes?.address).map((f) => ({
-      label: /\bQLD\b/i.test(f.attributes.address) ? titleCase(f.attributes.address).replace(/\bQld\b/, 'QLD') : `${titleCase(f.attributes.address)} QLD`,
-      state: 'QLD', lon: round(f.geometry.x, 6), lat: round(f.geometry.y, 6),
-    })).sort(byLen);
+  // QLD search uses the state composite geocoder (about 0.1 s, no token). The Addresses layer LIKE queries took 6 to 25 s live and are not used.
+  const QLD_PREFIX_MS = searchMs?.qldPrefix ?? 3000;
+  const QLD_MIN_SCORE = 80;
+  const QLD_STREET_SCORE = 70;
+  const STREET_WORD = /\b(street|road|avenue|drive|court|lane|place|crescent|parade|terrace|highway|boulevard|close|way|circuit|esplanade|track)\b/i;
+  async function searchQld(tokens, st, { timeoutMs = QLD_PREFIX_MS } = {}) {
+    const w = searchWords(tokens, 'QLD'); // street type abbreviations expanded ("St" to "Street")
+    if (!w.length) return [];
+    const ask = async (parts, extra = {}) => {
+      const body = await upstream(`${SERVICES.qldGeocoder}/findAddressCandidates`, {
+        SingleLine: parts.join(' '), maxLocations: '8', outFields: 'Match_addr,Addr_type,Score', outSR: '4326', f: 'json', ...extra,
+      }, { timeoutMs, retries: 0 });
+      return Array.isArray(body.candidates) ? body.candidates : [];
+    };
+    const norm = (c) => {
+      const a = c.attributes || {};
+      const score = Number(c.score ?? a.Score);
+      const lon = Number(c.location?.x);
+      const lat = Number(c.location?.y);
+      const addr = String(c.address || a.Match_addr || '').trim();
+      if (!addr || !Number.isFinite(score) || !Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+      return { addr, score, lon, lat, type: String(a.Addr_type || '') };
+    };
+    const rank = (t) => (t === 'PointAddress' ? 0 : t === 'StreetAddress' ? 1 : 2);
+    // The composite locator scores fuzzy matches highly ("10 Smith Street Townsville" scored 10 Smith Crescent, Paluma; "1 Ogden Street Townsville
+    // City" scored 1 Olden Court, Bushland Beach; live test 02/12/2026). A candidate must carry the typed street name words and, when one was typed,
+    // the same street type; one in the typed locality is listed first.
+    const lw = w.map((x) => String(x).toLowerCase());
+    const ti = lw.findIndex((x) => STREET_WORD.test(x));
+    // Unit, flat, shop and lot prefixes and anything with a digit (2, 10, 2/10, u2) are not street name words.
+    const typed = ti >= 0 ? { name: lw.slice(0, ti).filter((x) => !/\d/.test(x) && !/^(?:unit|u|flat|shop|lot|apt|suite)$/.test(x)), type: lw[ti], place: lw.slice(ti + 1).filter((x) => x !== 'qld' && !/^\d{4}$/.test(x)) } : null;
+    const wordsOf = (t) => String(t).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const sameStreet = (addr) => {
+      if (!typed || !typed.name.length) return true;
+      const segs = String(addr).split(',').map(wordsOf);
+      const first = segs.find((x) => x.includes(typed.type)) || segs[0] || []; // "Unit 2, 10 Smith Street, ..." keeps the street in its second part
+      return typed.name.every((x) => first.includes(x)) && first.includes(typed.type);
+    };
+    const inPlace = (addr) => { if (!typed || !typed.place.length) return true; const segs = String(addr).split(','); const k = segs.findIndex((x) => wordsOf(x).includes(typed.type)); return typed.place.every((x) => wordsOf(segs.slice(k + 1).join(' ')).includes(x)); };
+    const exactOf = (cs) => cs.map(norm).filter((c) => c && c.score >= QLD_MIN_SCORE && /^\s*(?:[a-z]+\s*)?(?:\d+[a-z]?\/)?\d/i.test(c.addr) && sameStreet(c.addr))
+      .sort((x, y) => Number(inPlace(y.addr)) - Number(inPlace(x.addr)) || rank(x.type) - rank(y.type) || y.score - x.score)
+      .map((c) => ({ label: /\bQLD\b/i.test(c.addr) ? c.addr : `${c.addr}, QLD`, state: 'QLD', lon: round(c.lon, 6), lat: round(c.lat, 6) }));
+    const streetOf = (cs) => {
+      const seen = new Set();
+      return cs.map(norm).filter((c) => c && c.score >= QLD_STREET_SCORE && !/^\s*\d/.test(c.addr) && sameStreet(c.addr) && inPlace(c.addr) && (c.type === 'StreetName' || c.type === 'StreetAddress' || STREET_WORD.test(c.addr.split(',')[0] || '')) )
+        .sort((x, y) => y.score - x.score)
+        .map((c) => {
+          const parts = c.addr.split(',').map((x) => x.trim()).filter((x) => x && !/^QLD$/i.test(x));
+          return { label: `${parts[0]}${parts[1] ? `, ${parts[1]}` : ''} QLD (pick your block on the map)`, state: 'QLD', lon: round(c.lon, 6), lat: round(c.lat, 6), street: true };
+        }).filter((r) => !seen.has(r.label) && seen.add(r.label));
+    };
+    try {
+      const first = await ask(w);
+      const exact = exactOf(first);
+      if (exact.length) return exact.slice(0, 8);
+      // The locator matches a number only with its own suburb name ("12 Sheridan Street Cairns" finds nothing, "... Cairns City" does;
+      // live test 04/12/2026). Ask again without the typed place, addresses only, and keep the ones in the typed town (suburb or council).
+      const noPlace = typed && typed.place.length ? w.slice(0, ti + 1) : null;
+      if (noPlace && /^\d/.test(w[0])) {
+        // Two guesses at once: the street anywhere in Queensland, and the typed town as "<town> City" (Toowoomba City, Rockhampton City).
+        const tries = await Promise.allSettled([ask(noPlace, { category: 'Point Address,Subaddress', maxLocations: '20' }), ask([...w, 'CITY'], { category: 'Point Address,Subaddress' })]);
+        const seenA = new Set();
+        const again = exactOf(tries.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))).filter((r) => inPlace(r.label) && !seenA.has(r.label) && seenA.add(r.label));
+        if (again.length) return again.slice(0, 8);
+      }
+      let street = streetOf(first);
+      // A street with no number in a town whose suburb is named differently: find any address on that street in the typed town.
+      if (!street.length && noPlace && !/^\d/.test(w[0])) {
+        const seen = new Set();
+        street = (await ask(['1', ...w], { category: 'Point Address' })).map(norm)
+          .filter((c) => c && c.score >= QLD_STREET_SCORE && sameStreet(c.addr) && inPlace(c.addr))
+          .map((c) => {
+            const parts = c.addr.split(',').map((x) => x.trim()).filter((x) => x && !/^QLD$/i.test(x));
+            const name = parts[0].replace(/^\s*(?:[a-z]+\s*)?(?:\d+[a-z]?\/)?\d+[a-z]?\s+/i, '');
+            return { label: `${name}${parts[1] ? `, ${parts[1]}` : ''} QLD (pick your block on the map)`, state: 'QLD', lon: round(c.lon, 6), lat: round(c.lat, 6), street: true };
+          }).filter((r) => !seen.has(r.label) && seen.add(r.label));
+      }
+      // No such number: ask again for the street alone (one more quick call, still inside the overall budget).
+      if (!street.length && /^\d/.test(w[0]) && w.length > 2) street = streetOf(await ask(w.slice(1)));
+      return street.slice(0, 3);
+    } catch { st.qldFailed = true; return []; }
   }
 
   // Per isolate LRU (Map insertion order) of finished searches, and the in flight searches by normalised query.
@@ -456,12 +810,30 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     const wantNsw = only !== 'QLD';
     const wantQld = only !== 'NSW';
     const { value, cached } = await jsonCached(key, TTL.search, async () => {
-      // Once one state has answered with results, the other state gets SEARCH_GRACE_MS more and is then left out of this answer.
-      const pa = wantNsw ? searchNsw(tokens, st) : Promise.resolve([]);
-      const pb = wantQld ? searchQld(tokens, st, only === 'QLD' ? 9000 : SEARCH_TIMEOUT_MS) : Promise.resolve([]);
+      // Each provider has its own short timeout and never takes the other down. Once one state has answered with results, the other
+      // gets SEARCH_GRACE_MS more and is then left out of this answer.
+      const pa = wantNsw ? searchNsw(tokens, st).catch(() => { st.nswFailed = true; return []; }) : Promise.resolve([]);
+      const pb = wantQld ? searchQld(tokens, st, { timeoutMs: only === 'QLD' ? 5000 : QLD_PREFIX_MS }).catch(() => { st.qldFailed = true; return []; }) : Promise.resolve([]);
       const graceAfter = (p) => p.then((r) => (r.length ? new Promise((res) => setTimeout(() => res(null), SEARCH_GRACE_MS)) : new Promise(() => {})));
       const cut = Promise.race([graceAfter(pa), graceAfter(pb)]).then(() => []);
-      const [a, b] = await Promise.all([Promise.race([pa, cut]), Promise.race([pb, cut])]);
+      // Overall budget: whatever has arrived when it runs out is the answer; a provider that has not answered counts as failed.
+      const box = { a: [], b: [], aDone: false, bDone: false };
+      pa.then((r) => { box.a = r; box.aDone = true; });
+      pb.then((r) => { box.b = r; box.bDone = true; });
+      let budgetTimer;
+      const budget = new Promise((res) => { budgetTimer = setTimeout(() => res('budget'), SEARCH_BUDGET_MS); budgetTimer.unref?.(); });
+      const both = Promise.all([Promise.race([pa, cut]), Promise.race([pb, cut])]);
+      const outcome = await Promise.race([both, budget]);
+      clearTimeout(budgetTimer);
+      // NSW was left out because the other state answered first (grace): the answer is served but never cached, or a slow NSW service would
+      // hide the NSW address behind a Queensland one for a day.
+      if (outcome !== 'budget' && !box.aDone && wantNsw && !only) st.nswPartial = true;
+      if (outcome === 'budget') { // out of time: a provider that has not answered is treated as failed (never as no match)
+        if (!box.aDone && wantNsw) st.nswFailed = true;
+        if (!box.bDone && wantQld) st.qldFailed = true;
+      }
+      const a = box.a;
+      const b = box.b;
       // Interleave so both states show; each state's list is already in best-first order.
       const seen = new Set();
       const merged = [];
@@ -474,8 +846,8 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
         }
       }
       return { results: merged.slice(0, 8) };
-    }, { ttlFor: (v, ttl) => (st.partial || !v.results.length ? 0 : ttl), accept: usable });
-    const partial = !cached && st.partial;
+    }, { ttlFor: (v, ttl) => (st.nswPartial || st.nswFailed || st.qldFailed || !v.results.length ? 0 : ttl), accept: usable });
+    const partial = !cached && !!(st.nswPartial || st.nswFailed || st.qldFailed);
     // Only a successful, complete, non-empty answer is ever cached (in memory, the Workers cache and the store above); empty never is.
     if (usable(value) && !partial) {
       memPut(key, value, TTL.search);
@@ -498,8 +870,8 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     const words = searchWords(tokens, only).join(' ');
     if (words.length < 3) { await rateLimit(request, 'search'); return json({ results: [] }); }
     const scope = only || 'ANY';
-    const key = `search:${scope}:${words}`;
-    const readKeys = only ? [key, `search:ANY:${words}`] : [key];
+    const key = `search:v5:${scope}:${words}`; // v4 (03/12/2026): NSW answers may come from the Address Location or Planning Portal sources; v2/v3 (03/12/2026): QLD street matching, NSW street prefix fallback
+    const readKeys = only ? [key, `search:v5:ANY:${words}`] : [key];
     const fit = (v) => (only ? { results: v.results.filter((r) => r.state === only), ...(v.hint ? { hint: v.hint } : {}) } : v);
     const okFit = (v) => usable(v) && fit(v).results.length > 0;
     // 1. per isolate LRU, 2. Workers Cache API (24 h): both skip the rate limit, they cost the upstream nothing.
@@ -529,12 +901,19 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
       p = runSearch(key, tokens, only, { partial: false }).finally(() => searchInflight.delete(key));
       searchInflight.set(key, p);
     }
-    const { value, cached, st } = await p;
+    let done;
+    try { done = await p; } catch (e) {
+      if (e instanceof HttpError) throw e;
+      // Our own exception in the search path: logged (no query text), and the browser gets "slow, try again" (which it retries), never a 500.
+      console.error(`[site] search failed: ${String(e?.stack || e?.message || e).split('\n').slice(0, 3).join(' | ').slice(0, 300)}`);
+      return json({ results: [], unavailable: true }, 200, { 'cache-control': 'no-store', 'x-search-cache': 'error' });
+    }
+    const { value, cached, st } = done;
     const streetOnly = !!st?.streetOnly;
     const out = { ...value };
     if (streetOnly) out.hint = 'number';
     // The upstream timed out: say so (never "not found"), and never cache or let a browser cache the answer.
-    if (!value.results.length && (st?.unavailable || st?.partial)) {
+    if (!value.results.length && (st?.nswFailed || st?.qldFailed || st?.nswPartial)) {
       return json({ results: [], unavailable: true }, 200, { 'cache-control': 'no-store', 'x-search-cache': 'unavailable' });
     }
     return json(out, 200, searchHeaders(joined ? 'coalesced' : cached ? 'store' : 'miss'));
@@ -569,7 +948,8 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   async function lookupLotIn(state, lon, lat, srid) {
     const layer = state === 'NSW' ? SERVICES.nswLot : SERVICES.qldLot;
     const fields = state === 'NSW' ? 'lotnumber,sectionnumber,planlabel,planlotarea,lotidstring,stratumlevel,hasstratum' : 'lot,plan,lotplan,lot_area,tenure,parcel_typ,locality,shire_name';
-    const body = await upstream(`${layer}/query`, { f: 'json', ...point(lon, lat), outFields: fields, returnGeometry: 'true', outSR: String(srid) }, { timeoutMs: B.requiredCall, retries: 1 });
+    const urls = state === 'NSW' ? [`${layer}/query`, `${SERVICES.nswLotAlt}/query`] : [`${layer}/query`];
+    const body = await hedged(urls, { f: 'json', ...point(lon, lat), outFields: fields, returnGeometry: 'true', outSR: String(srid) }, { totalMs: B.requiredCall, needFeatures: true });
     // An answer with no features array is the service failing (an error page, an empty body), not "no lot here".
     if (!Array.isArray(body?.features)) throw new HttpError('SITE_UPSTREAM', 'A government map service did not answer.', { detail: 'the lot query returned no features array' });
     const parcels = body.features.map((f) => { try { return parcelOf(state, f); } catch { return null; } }).filter(Boolean).filter((p) => !p.isRoad);
@@ -716,7 +1096,8 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
         soft('neighbours', () => {
           const bigLot = Math.max(lotBox.maxE - lotBox.minE + 2 * nbM, lotBox.maxN - lotBox.minN + 2 * nbM) > 600;
           const nbParams = { f: 'json', ...envelope(around, srid), outFields: fields, returnGeometry: 'true', outSR: String(srid), ...(bigLot ? { maxAllowableOffset: nbM > 150 ? '2' : '1', geometryPrecision: '1' } : {}), ...(state === 'QLD' ? { resultRecordCount: '300' } : {}) };
-          return q(`${layer}/query`, nbParams, { retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }).catch(() => q(`${layer}/query`, nbParams, { post: true, retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }));
+          const nbUrls = state === 'NSW' ? [`${layer}/query`, `${SERVICES.nswLotAlt}/query`] : [`${layer}/query`];
+          return hedged(nbUrls, nbParams, { totalMs: B.optional - 200, attemptMs: NEIGHBOUR_TIMEOUT_MS, staggerMs: 1500 }).catch(() => q(`${layer}/query`, nbParams, { post: true, retries: 0, timeoutMs: NEIGHBOUR_TIMEOUT_MS }));
         }, { features: [] }, 'Neighbouring lots could not be loaded.'),
       ]);
       const lga = lgaRaw;
@@ -808,24 +1189,50 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
 
   // QLD: use the picture only where every sampled catalogue item is SISP aerial at least three years old (openly licensed). Planet satellite
   // fill and recent imagery are not open. Returns { ok, captureDate, reason }.
+  // One catalogue query for the whole lot (12/2026: identify takes 8 s or more per point and fails from the Worker). Items whose
+  // footprint holds the whole lot box are returned; Planet satellite fill sits under every lot and is ignored, the newest SISP item
+  // on top is the picture shown. Returns null when the query itself fails, so the caller can fall back to identify.
+  async function openAerialQuery(box, zone) {
+    const sw = mgaToWeb(box.minE, box.minN, zone);
+    const ne = mgaToWeb(box.maxE, box.maxN, zone);
+    const env = { xmin: Math.min(sw.x, ne.x), ymin: Math.min(sw.y, ne.y), xmax: Math.max(sw.x, ne.x), ymax: Math.max(sw.y, ne.y), spatialReference: { wkid: 102100 } };
+    let body;
+    try {
+      body = await upstream(`${SERVICES.qldImagery}/query`, { f: 'json', geometry: JSON.stringify(env), geometryType: 'esriGeometryEnvelope', inSR: '102100', spatialRel: 'esriSpatialRelWithin', outFields: 'objectid,name,capturestart,captureend', returnGeometry: 'false' }, { retries: 1, timeoutMs: 20000 });
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(body?.features)) return null;
+    const isFill = (t) => /planet|satellite|sentinel|landsat|qsat/i.test(`${t.name || ''}`);
+    const aerials = body.features.map((f) => f.attributes || {}).filter((t) => !isFill(t));
+    if (!aerials.length) return { ok: false, reason: 'No Queensland aerial imagery covers this whole lot (only satellite fill, which is not openly licensed).' };
+    const when = (t) => t.captureend || t.capturestart || 0;
+    const top = aerials.reduce((m, t) => (when(t) > when(m) ? t : m));
+    if (!when(top) || when(top) > now() - 3 * 365.25 * 86400000) return { ok: false, reason: 'Only Queensland aerial imagery that is three years old or older is openly licensed, and none is available for this lot.' };
+    const lo = top.capturestart || top.captureend;
+    const hi = top.captureend || top.capturestart;
+    return { ok: true, captureDate: ddmmyyyy(lo) === ddmmyyyy(hi) ? ddmmyyyy(lo) : `${ddmmyyyy(lo)} to ${ddmmyyyy(hi)}` };
+  }
+
   async function openAerialItems(box, zone) {
+    // The identify call often takes 8 to 12 s (12/2026). Ask for all five sample points at once, allow 20 s each with one retry, and
+    // accept the lot when the centre and at least two corners answer. Any answer that shows non-open imagery still blocks the picture.
     const fx = [[0.5, 0.5], [0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]];
-    const items = [];
-    for (const [a, b] of fx) {
+    const one = async ([a, b]) => {
       const e = box.minE + a * (box.maxE - box.minE);
       const n = box.minN + b * (box.maxN - box.minN);
       const w = mgaToWeb(e, n, zone);
-      let body;
-      try {
-        body = await upstream(`${SERVICES.qldImagery}/identify`, { f: 'json', geometry: JSON.stringify({ x: w.x, y: w.y, spatialReference: { wkid: 102100 } }), geometryType: 'esriGeometryPoint', returnCatalogItems: 'true', returnGeometry: 'false', returnPixelValues: 'false' }, { retries: 0, timeoutMs: 10000 });
-      } catch {
-        return { ok: false, reason: 'The Queensland imagery service could not confirm what imagery covers this lot.' };
-      }
+      const body = await upstream(`${SERVICES.qldImagery}/identify`, { f: 'json', geometry: JSON.stringify({ x: w.x, y: w.y, spatialReference: { wkid: 102100 } }), geometryType: 'esriGeometryPoint', returnCatalogItems: 'true', returnGeometry: 'false', returnPixelValues: 'false' }, { retries: 1, timeoutMs: 20000 });
       const feats = body.catalogItems?.features || [];
       const top = feats.find((f) => f.attributes?.objectid === body.objectId) || feats[0];
-      if (!top) return { ok: false, reason: 'No Queensland aerial imagery was found at this lot.' };
-      items.push(top.attributes || {});
+      return top ? top.attributes || {} : null;
+    };
+    const settled = await Promise.allSettled(fx.map(one));
+    if (settled[0].status !== 'fulfilled' || settled.filter((r) => r.status === 'fulfilled').length < 3) {
+      return { ok: false, reason: 'The Queensland imagery service could not confirm what imagery covers this lot.' };
     }
+    if (settled.some((r) => r.status === 'fulfilled' && r.value === null)) return { ok: false, reason: 'No Queensland aerial imagery was found at this lot.' };
+    const items = settled.filter((r) => r.status === 'fulfilled').map((r) => r.value);
     const threeYears = now() - 3 * 365.25 * 86400000;
     const bad = items.find((t) => /planet|satellite|sentinel|landsat/i.test(`${t.name || ''} ${t.metalink || ''}`) || !(t.captureend || t.capturestart) || (t.captureend || t.capturestart) > threeYears);
     if (bad) return { ok: false, reason: 'Only Queensland aerial imagery that is three years old or older is openly licensed, and none is available for this lot.' };
@@ -836,20 +1243,32 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     return { ok: true, captureDate: lo === hi || ddmmyyyy(lo) === ddmmyyyy(hi) ? ddmmyyyy(lo) : `${ddmmyyyy(lo)} to ${ddmmyyyy(hi)}` };
   }
 
-  async function aerial(request, url) {
+  async function aerial(request, url, ctx = null) {
     await rateLimit(request, 'aerial');
     const state = stateParam(url, { required: true });
     const { srid, zone } = srsFor(url);
-    const box = parseBbox(url.searchParams.get('bbox'));
+    const box = parseBbox(url.searchParams.get('bbox'), spanFor(url));
     const res = Math.min(2, Math.max(0.05, Number(url.searchParams.get('res')) || 0.1));
     // Optional cap on the longest side in pixels (the wide outer tile asks for 2048). Absent: the old limits (4096 NSW, 2048 QLD).
     const mp = Number(url.searchParams.get('maxpx'));
     const maxPx = Number.isFinite(mp) && mp > 0 ? Math.min(4096, Math.max(256, Math.round(mp))) : null;
+    // NSW sharp inner picture: the export cannot go finer than about 0.2 m, the cached tiles reach about 0.13 m (level 20). Send the browser to
+    // the tile mosaic (its existing fallback) while the tile cache is up. SITE_UPSTREAM is the code that makes the browser fall back.
+    // Only when the box fits at the finest tile level (64 tiles); a big lot keeps the export, which is sharper there than a coarser tile level.
+    const tplan = state === 'NSW' && url.searchParams.has('res') && res < 0.2 && !url.searchParams.has('export') ? planMosaic(box, zone, { res }) : null;
+    const probeTiles = tplan && tplan.z >= MAX_ZOOM ? [tplan.tiles[0], tplan.tiles[Math.floor(tplan.tiles.length / 2)], tplan.tiles[tplan.tiles.length - 1]] : [];
+    // Every probed tile (first, middle, last) must exist at level 20; a town without level 20 tiles keeps the export.
+    if (probeTiles.length && (await tiles.healthy().catch(() => false)) && (await Promise.all(probeTiles.map((t) => tiles.hasTile(tplan.z, t.x, t.y).catch(() => false)))).every(Boolean)) {
+      throw new HttpError('SITE_UPSTREAM', 'Use the tile aerial for the sharp picture.', { reason: 'USE_TILES' });
+    }
     const key = `aerial:${state}:${srid}:${[box.minE, box.minN, box.maxE, box.maxN].map((v) => round(v, 1)).join(',')}:${res}${maxPx ? `:${maxPx}` : ''}`;
     let hit = await bytesCache.get(key);
     if (!hit) {
-      hit = await buildAerial(state, srid, zone, box, res, maxPx);
-      await bytesCache.put(key, hit, TTL.aerial);
+      // Build and cache even if the browser stops waiting (its wide picture gives up at 15 s; QLD sometimes takes 20 s): the Worker keeps
+      // the build alive with waitUntil, so the next visit to the lot gets the picture from the cache at once.
+      const job = buildAerial(state, srid, zone, box, res, maxPx).then(async (h) => { await bytesCache.put(key, h, TTL.aerial); return h; });
+      if (ctx?.waitUntil) ctx.waitUntil(job.catch(() => {}));
+      hit = await job;
     }
     return new Response(hit.body, { status: 200, headers: { ...hit.headers, 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' } });
   }
@@ -870,7 +1289,7 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
       licence = 'CC BY 3.0 AU as listed by NSW LPI; service metadata states no licence and notes third party imagery. Verify terms before commercial use.';
       capture = await nswCaptureDate(centre.lon, centre.lat);
     } else {
-      const open = await openAerialItems(box, zone);
+      const open = (await openAerialQuery(box, zone)) || (await openAerialItems(box, zone));
       if (!open.ok) throw new HttpError('NOT_FOUND', open.reason, { reason: 'IMAGERY_NOT_OPEN' });
       capture = open.captureDate;
       source = 'Queensland latest state program imagery (aerial, three years or older)';
@@ -1039,10 +1458,15 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
     }
     const bboxWeb = [x0, y1 - h * px, x0 + w * px, y1];
     const service = nsw ? SERVICES.nswDem : SERVICES.qldDem;
-    const raster = await upstream(`${service}/exportImage`, {
+    const demParams = {
       bbox: bboxWeb.join(','), bboxSR: '102100', imageSR: '102100', size: `${w},${h}`, format: 'tiff', pixelType: 'F32', noData: String(NODATA),
       interpolation: nsw ? 'RSP_NearestNeighbor' : 'RSP_BilinearInterpolation', compression: 'None', f: 'image',
-    }, { as: 'bytes', timeoutMs: 90000, retries: 1 });
+    };
+    // maps.six (the NSW 5 m DEM) leaves some requests hanging while a repeat answers at once (03/12/2026: the app's 30 s contours request timed out on
+    // NSW lots): hedged, inside the browser's 30 s wait. QLD keeps the single long request.
+    const raster = nsw
+      ? await hedged([`${service}/exportImage`], demParams, { as: 'bytes', totalMs: 26000, attemptMs: 12000, staggerMs: 6000 })
+      : await upstream(`${service}/exportImage`, demParams, { as: 'bytes', timeoutMs: 90000, retries: 1 });
     let tif;
     try {
       tif = await readTiff(raster.bytes);
@@ -1197,11 +1621,11 @@ export function createSite({ store = null, fetchImpl, now = () => Date.now(), ca
   }
 
   // Router -------------------------------------------------------------------------------------------------------------------------
-  async function handle(subpath, request, url) {
+  async function handle(subpath, request, url, ctx = null) {
     if (request.method !== 'GET') throw new HttpError('BAD_REQUEST', 'Use GET for this endpoint.', {}, 405);
     if (subpath === '/search') return search(request, url);
     if (subpath === '/lot') return lot(request, url);
-    if (subpath === '/aerial') return aerial(request, url);
+    if (subpath === '/aerial') return aerial(request, url, ctx);
     if (subpath === '/aerial-tiles') return tiles.plan(request, url); // NSW fallback when the dynamic export is down or slow
     if (subpath === '/tile') return tiles.tile(request, url);
     if (subpath === '/contours') return contours(request, url);

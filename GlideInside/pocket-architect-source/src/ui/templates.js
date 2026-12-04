@@ -28,6 +28,7 @@ export function openTemplatePicker({ templates = [], hasEdits = false, designNam
       const finish = (entry) => {
         close('chosen');
         if (entry.blank) onBlank?.();
+        else if (entry.type) onDesignType?.(entry.type.id);
         else onPick?.(entry.template);
       };
       const choose = (entry) => {
@@ -36,7 +37,7 @@ export function openTemplatePicker({ templates = [], hasEdits = false, designNam
           return;
         }
         pending = entry;
-        confirmText.textContent = `Replace "${designName}" with ${entry.blank ? 'a blank design' : `"${entry.template.name}"`}? Your changes to the current design will be lost unless you save a copy first.`;
+        confirmText.textContent = `Start ${entry.blank ? 'a blank design' : entry.type ? `a new ${entry.type.label.toLowerCase()}` : `"${entry.template.name}"`}? "${designName}" has changes that are not saved. They will be lost unless you save a copy first (a signed in profile keeps it saved automatically).`;
         confirmBar.hidden = false;
         confirmBar.querySelector('[data-act="replace"]')?.focus();
       };
@@ -48,7 +49,7 @@ export function openTemplatePicker({ templates = [], hasEdits = false, designNam
             confirmBar.hidden = true;
           } }, 'Keep my design'),
           onSaveCopy ? h('button', { class: 'ps-btn ps-btn--sm', type: 'button', onclick: () => onSaveCopy() }, 'Save a copy') : null,
-          h('button', { class: 'ps-btn ps-btn--sm ps-btn--danger', type: 'button', dataset: { act: 'replace' }, onclick: () => pending && finish(pending) }, 'Replace design')));
+          h('button', { class: 'ps-btn ps-btn--sm ps-btn--danger', type: 'button', dataset: { act: 'replace' }, onclick: () => pending && finish(pending) }, 'Start new design')));
 
       const card = (entry, name, description, tags) =>
         h('button', { class: 'ps-card', type: 'button', onclick: () => choose(entry) },
@@ -66,13 +67,9 @@ export function openTemplatePicker({ templates = [], hasEdits = false, designNam
           h('span', { class: 'ps-seg ps-seg--sm', role: 'group', 'aria-label': 'Design type' },
             designTypesFor({ mode: currentType === 'commercial' ? 'commercial' : null }).map((d) => h('button', {
               class: 'ps-seg-btn', type: 'button', dataset: { designType: d.id }, 'aria-pressed': String(d.id === currentType),
-              onclick: () => {
-                if (d.id === currentType) return;
-                close('design-type');
-                onDesignType(d.id);
-              },
+              onclick: () => choose({ type: d }),
             }, d.label))),
-          h('p', { class: 'ps-hint', style: { margin: '4px 0 0' } }, 'Swaps this design for a generic one of that type and keeps the title block details. You can undo.'))
+          h('p', { class: 'ps-hint', style: { margin: '4px 0 0' } }, 'Starts a new generic design of that type. Your current design is kept: it is saved to your profile when you are signed in.'))
         : null;
 
       return h('div', null,

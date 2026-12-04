@@ -4,6 +4,7 @@
 //   toSitingReport(project, { jsPDF, image, builder, logo, settings, estimate, contact, date }) -> Uint8Array (with a non enumerable `layout`)
 // Wording is indicative throughout. never a compliance claim (clean() removes it). Dates DD/MM/YYYY. No dashes in the text. Node compatible.
 
+import { sessionBuilder } from './brand-session.js';
 import * as G from '../../model/geometry.js';
 import { plainDashes } from '../../site/plain-text.js';
 import { buildingRings, buildingHull, clearances, boundaryDims, roadReserve, deriveDriveway, titleLotDp, lotLabelLines } from '../../site/lotplan.js';
@@ -45,7 +46,7 @@ export const contactOf = (d) => (d && (d.phone || d.email || d.website || d.lice
 /** Brand for the report: builder colours and logo from the portal, else Glide Inside. */
 export function reportBrand(options = {}) {
   let builder = options.builder;
-  if (builder === undefined) { try { builder = typeof window !== 'undefined' ? window.__ps?.builder : null; } catch { builder = null; } }
+  if (builder === undefined) { builder = sessionBuilder(); }
   const glide = imageInfo(LOGO_PNG);
   const asImg = (u) => { const i = u ? imageInfo(u) : null; return i && i.w > 0 && i.h > 0 ? i : null; };
   const own = !!(builder && (builder.name || builder.logo));

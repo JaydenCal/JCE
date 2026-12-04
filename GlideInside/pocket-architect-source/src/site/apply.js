@@ -1,9 +1,9 @@
 // "Find my block": look an address up and put the real lot into the open project (one undo step).
 
-import { fetchSite, fetchOverlays } from './client.js';
+import { fetchSite, fetchOverlays, retryContours } from './client.js';
 import { buildOverlays, overlayRequestFor, autoShowOverlays } from './overlays.js';
 import { planView } from '../ui/view-mode.js';
-import { buildSiteLot, underlayFor, buildContours, buildTerrain, defaultFloorRL } from './model.js';
+import { aerialExtentPlan, buildSiteLot, underlayFor, buildContours, buildTerrain, defaultFloorRL } from './model.js';
 import { faceGarageAngle, buildingHull, orientedBox, roadReserve, AUTO_LOT_DP } from './lotplan.js';
 import { rotateHouse, translateHouse } from '../model/placement.js';
 import * as G from '../model/geometry.js';
@@ -68,6 +68,8 @@ const titleCase = (s) => String(s || '').toLowerCase().replace(/\b[a-z]/g, (c) =
  * Throws SiteError (readable message) when the lot cannot be found. A missing aerial or elevation grid only adds warnings.
  */
 export async function applySiteLookup(store, selection, opts = {}) {
+  // A street level search result has no lot of its own: ask for the house number instead of looking up a road.
+  if (selection?.street) throw Object.assign(new Error('That is a street, not a lot. Add your house number to the search to find the exact lot.'), { code: 'STREET' });
   // lot_loaded for analytics: whether the lookup worked and how long it took. Never the address.
   const t0 = Date.now();
   const sample = !!opts.prefetched?.lot?.sample;
@@ -101,9 +103,49 @@ async function lookupAndCommit(store, selection, { onStep, signal, fetchImpl, pr
     warnings,
   });
   commitLot(store, lot, { label: 'Find my block', aerialKey, aerialWideKey });
-  res.contoursPromise?.then((c) => addContours(store, lot, c)).catch(() => {});
+  if (res.contoursPromise) followContours(store, lot, res.contoursPromise, { fetchImpl, apiLot: res.lot });
+  if (res.aerialWidePromise && aerialKey) followWideAerial(store, lot, aerialKey, res.aerialWidePromise);
   refreshOverlays(store, lot, { fetchImpl }).catch(() => {}); // late, optional, never blocks or fails the lot
   return { lot, warnings, aerialSkipped: !!res.aerialSkipped };
+}
+
+/**
+ * The wide (locality) aerial is optional and may arrive after the lot is on screen. When it lands, and the same lot is still on the project, it is
+ * stored and added as site.lot.aerialWide (no undo step: derived data). Never throws; a failed or late-for-another-lot picture is dropped.
+ */
+export async function followWideAerial(store, lot, aerialKey, pending) {
+  const sameLot = (cur) => !!cur && cur.origin?.e === lot.origin?.e && cur.origin?.n === lot.origin?.n && cur.lotLabel === lot.lotLabel && cur.aerial?.key === aerialKey;
+  let wideKey = null;
+  try {
+    const w = await pending;
+    if (!w?.blob || !w?.meta?.bbox || !sameLot(store.project.site?.lot)) return false;
+    wideKey = `${aerialKey}.wide`;
+    await saveImage(wideKey, w.blob);
+    const ok = await loadBitmap(wideKey);
+    // Read the lot again: it may have been switched (or its aerial replaced) while the picture was being stored. Never put it on another lot.
+    const cur = store.project.site?.lot;
+    if (!ok || !sameLot(cur)) { removeImage(wideKey); return false; }
+    cur.aerialWide = { key: wideKey, mmPerPx: w.meta.mmPerPx, extent: aerialExtentPlan(w.meta.bbox, cur.origin) };
+    store.emit('project', { label: 'aerial' });
+    return true;
+  } catch { if (wideKey && !sameLot(store.project.site?.lot)) removeImage(wideKey); return false; }
+}
+
+/**
+ * The ground levels arrive after the lot (optional). store.ui.contoursState reads 'loading' until they land, 'retrying' while a failed fetch is
+ * tried again in the background, and null once they are on the lot or every retry has failed (the lot is then simply drawn flat). Never throws.
+ */
+export function followContours(store, lot, pending, { fetchImpl, apiLot = null, retry = retryContours, retryOpts = {} } = {}) {
+  const same = () => { const cur = store.project.site?.lot; return !!cur && cur.origin?.e === lot.origin?.e && cur.origin?.n === lot.origin?.n && cur.lotLabel === lot.lotLabel; };
+  const land = (c) => { if (c) addContours(store, lot, c); store.setUI({ contoursState: null }); };
+  store.setUI({ contoursState: 'loading' });
+  return Promise.resolve(pending).then(async (c) => {
+    if (c) return land(c);
+    if (!same()) return;
+    store.setUI({ contoursState: 'retrying' });
+    const r = apiLot ? await retry(apiLot, { fetchImpl, isCurrent: same, ...retryOpts }) : null; // the request is built from the /api/site/lot response
+    if (same() || r) land(r);
+  }).catch(() => { try { store.setUI({ contoursState: null }); } catch { /* gone */ } });
 }
 
 // Put the aerial pictures of a lookup in the browser's image store. Returns the keys that could be read back (null when none).

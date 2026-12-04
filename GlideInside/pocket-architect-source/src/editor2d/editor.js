@@ -23,7 +23,7 @@ import { drawCommercial, commercialExtents } from '../commercial/draw2d.js';
 import { createHardstandTool, createCarparkTool } from '../commercial/ui/tool-hardstand.js';
 import { createPaveTool } from './tool-pave.js';
 import { createDrivePITool } from './tool-drivepi.js';
-import { buildingHull, deriveDriveway } from '../site/lotplan.js';
+import { buildingHull, deriveDriveway, deriveDriveways } from '../site/lotplan.js';
 import { createLabelLayer } from './label-layer.js';
 import { createDrawTools } from './tool-draw.js';
 import { createPlaceTools } from './tool-place.js';
@@ -367,7 +367,7 @@ export function createEditor2D(element, store, { catalogue } = {}) {
     let pts = [];
     try { pts = buildingHull(store.project); } catch { pts = []; }
     if (!pts.length) pts = (store.level()?.walls || []).flatMap((w) => [w.a, w.b]);
-    try { const d = deriveDriveway(store.project); if (d?.ok) pts = [...pts, ...d.polygon, ...(d.crossover?.polygon || [])]; } catch { /* no driveway */ }
+    try { for (const d of deriveDriveways(store.project)) pts = [...pts, ...d.polygon, ...(d.crossover?.polygon || [])]; } catch { /* no driveway */ }
     for (const l of store.project.levels || []) for (const w of l.walls || []) pts.push(w.a, w.b);
     zoomToRegion(pts, 5000);
   }

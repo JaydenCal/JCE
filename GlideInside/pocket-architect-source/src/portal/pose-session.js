@@ -11,7 +11,7 @@
 
 import { h } from '../ui/dom.js';
 import { planView } from '../ui/view-mode.js';
-import { clearances, clearanceText, deriveDriveway, faceGarageAngle } from '../site/lotplan.js';
+import { clearances, clearanceText, deriveDriveway, deriveDriveways, drivewaysSummary, faceGarageAngle, drivewaysOff, setDrivewaysOff } from '../site/lotplan.js';
 import { ringOf, OK, BAD, UNKNOWN } from '../editor2d/draw-lotplan.js';
 import { lotOf } from '../model/placement.js';
 import { lotChecks } from '../site/lot-checks.js';
@@ -96,6 +96,11 @@ export function runPoseSession({ store, editor, host = document.getElementById('
   const clrList = h('ul', { class: 'pas-clr', 'aria-label': 'Clearance to each boundary' });
   const fitLine = h('div', { class: 'pas-fit' });
   const driveLine = h('p');
+  // The Driveway switch (default ON). Held by the session so Cancel leaves the design as it was; the preview and Place carry it.
+  let driveOn = !drivewaysOff(store.project);
+  const driveSwitchInput = h('input', { type: 'checkbox', role: 'switch', checked: driveOn, 'aria-label': 'Driveway', dataset: { ps: 'pose-driveway-switch' }, onchange: () => { driveOn = driveSwitchInput.checked; draw(); } });
+  driveSwitchInput.checked = driveOn;
+  const driveSwitch = h('label', { class: 'pas-drive-switch', style: { display: 'flex', gap: '6px', alignItems: 'center', fontSize: '12.5px', fontWeight: '700' }, title: 'Off: no driveway or crossover on the plan, in 3D, on the plan sets, in site coverage or in the cost.' }, driveSwitchInput, 'Driveway');
   const fitBadge = fit?.badge ? h('p', null, `Fit ranking: ${fit.badge}${fit.reason ? `. ${fit.reason}.` : '.'}`) : null;
   const mirrorBtn = btn('Mirror', () => setPose({ mirrored: !pose.mirrored }), '', { 'aria-pressed': 'false' });
   const faceBtn = btn('Face garage to street', () => {
@@ -115,7 +120,7 @@ export function runPoseSession({ store, editor, host = document.getElementById('
       h('div', { class: 'pas-row' }, btn('↶ 15°', () => turn(-15)), btn('15° ↷', () => turn(15)), btn('↶ 1°', () => turn(-1)), btn('1° ↷', () => turn(1))),
       h('div', { class: 'pas-row' }, btn('Turn 90°', () => turn(90)), mirrorBtn, h('label', { style: { display: 'flex', alignItems: 'center', gap: '4px' } }, rotInput, '°')),
       h('div', { class: 'pas-row' }, COM ? null : faceBtn)),
-    h('div', { class: 'pas-col' }, clrList, fitLine, blockLine, driveLine),
+    h('div', { class: 'pas-col' }, clrList, fitLine, blockLine, COM ? null : driveSwitch, driveLine),
     h('div', { class: 'pas-col' }, h('div', { class: 'pas-row pas-end' }, btn('Cancel', () => cancel()), anywayBtn, placeBtn)),
     live);
   host.append(catcher, panel);
@@ -168,12 +173,14 @@ export function runPoseSession({ store, editor, host = document.getElementById('
     // A breach is already spelled out in the message above (once): the summary line is only for the other states.
     fitLine.textContent = s.state === 'outside' ? '' : s.text;
     fitLine.style.color = s.colour;
-    const d = deriveDriveway(preview);
-    driveLine.textContent = COM ? '' : d?.ok ? `Driveway ${(d.widthMm / 1000).toFixed(1)} m wide, ${(d.lengthMm / 1000).toFixed(1)} m long to the kerb.` : d?.reason === 'door_faces_away' ? 'The garage door does not face the street.' : '';
+    // The same per garage door list as the plans and the 3D (a duplex has a driveway for each unit).
+    const ds = COM ? [] : deriveDriveways(preview);
+    const d = ds.length ? null : COM ? null : deriveDriveway(preview);
+    driveLine.textContent = COM ? '' : !driveOn ? 'No driveway or crossover (switched off).' : ds.length ? drivewaysSummary(ds) : d?.reason === 'door_faces_away' ? 'The garage door does not face the street.' : '';
   }
 
   function draw() {
-    preview = editor.previewProject?.((p) => apply(p, pose)) || null;
+    preview = editor.previewProject?.((p) => { const r = apply(p, pose); setDrivewaysOff(p, !driveOn); return r; }) || null;
     editor.setOverlay?.({ arrange: true, rotation: pose.rotation || 0 });
     paint();
   }
@@ -288,7 +295,7 @@ export function runPoseSession({ store, editor, host = document.getElementById('
     }
     teardown();
     let record = null;
-    store.apply(commitLabel, (p) => { record = apply(p, pose); });
+    store.apply(commitLabel, (p) => { record = apply(p, pose); if (!COM) setDrivewaysOff(p, !driveOn); });
     onDone?.({ record, pose });
   }
   function cancel() {

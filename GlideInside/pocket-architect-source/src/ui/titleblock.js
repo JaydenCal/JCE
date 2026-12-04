@@ -11,27 +11,9 @@ export function todayDDMMYYYY(now = new Date()) {
   return `${p(now.getDate())}/${p(now.getMonth() + 1)}/${now.getFullYear()}`;
 }
 
-const LOGO_KEY = 'ps.logo';
+import { getLogo, setLogo } from './logo-store.js';
+export { getLogo };
 const LOGO_MAX_W = 600;
-
-export function getLogo() {
-  try {
-    const v = localStorage.getItem(LOGO_KEY);
-    return v && v.startsWith('data:image/') ? v : null;
-  } catch {
-    return null;
-  }
-}
-
-function setLogo(url) {
-  try {
-    if (url) localStorage.setItem(LOGO_KEY, url);
-    else localStorage.removeItem(LOGO_KEY);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // Reads a PNG or JPG, scales it to at most 600 px wide and resolves with a data URL.
 export function scaleLogoFile(file) {

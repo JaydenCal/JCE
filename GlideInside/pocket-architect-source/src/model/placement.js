@@ -4,6 +4,7 @@
 // floorRL and floorRLAuto, plus the setback stage's setbacks, envelope and frontEdges (all null or missing until loaded).
 // Plan units are mm (x right, y down); setbacks and RL are in metres. Nothing here invents a setback.
 
+import { primaryFrontEdge, splayEdges } from '../site/frontage.js';
 import * as G from './geometry.js';
 
 export const NOT_LOADED = 'Council setbacks are not loaded for this lot.';
@@ -126,8 +127,12 @@ export function classifyEdges(lot) {
   const kinds = useGiven ? [...given] : b.map(() => (fronts.length ? 'side' : 'unknown'));
   // Without it: on a corner lot the shortest street edge is the primary frontage (same rule as src/site/setbacks.js).
   const len = (i) => G.dist(b[i], b[(i + 1) % b.length]);
-  const primary = fronts.length ? fronts.reduce((a, i) => (len(i) < len(a) ? i : a)) : -1;
-  if (!useGiven) fronts.forEach((i) => (kinds[i] = i === primary ? 'front' : 'secondaryFront'));
+  // On a corner lot the addressed street wins ("27 Thorold Way" fronts Thorold Way); with no road name match the shortest edge stays primary.
+  // A corner splay (a short edge between two street edges) is never the frontage, and two edges of the same addressed street give the shorter one.
+  const splays = splayEdges(b, fronts);
+  const primary0 = fronts.length ? primaryFrontEdge(lot, fronts) : null;
+  const primary = primary0 != null ? primary0 : fronts.length ? fronts.reduce((a, i) => (len(i) < len(a) ? i : a)) : -1;
+  if (!useGiven) fronts.forEach((i) => (kinds[i] = i === primary ? 'front' : splays.has(i) ? 'front' : 'secondaryFront'));
   // An irregular frontage (a splay, a curve or a dog leg) is several consecutive street edges that bend gently: they are one frontage, not a
   // corner. Edges that chain onto the primary edge with a turn of 40 degrees or less are part of the front, not a secondary front.
   if (!useGiven && primary >= 0) {
@@ -167,9 +172,12 @@ export function classifyEdges(lot) {
     const kind = kinds[i];
     if (kind === 'side') sideNo += 1;
     const label = kind === 'front' ? 'front boundary' : kind === 'secondaryFront' ? 'secondary front boundary' : kind === 'rear' ? 'rear boundary' : kind === 'side' ? `side boundary ${sideNo}` : `boundary edge ${i + 1}`;
-    return { index: i, kind, label, ...edge(i) };
+    return { index: i, kind, label, ...edge(i), ...(splays.has(i) ? { splay: true } : {}) };
   });
 }
+
+/** The primary frontage edge of a classifyEdges list: the first 'front' edge that is not a corner splay. */
+export const primaryFront = (edges) => (edges || []).find((e) => e.kind === 'front' && !e.splay) || (edges || []).find((e) => e.kind === 'front') || null;
 
 /** Required setback in metres for an edge kind, or null when the lot does not carry it. */
 export function requiredFor(kind, setbacks) {
@@ -632,7 +640,7 @@ export function lotDimensions(lot) {
   const b = lot.boundary;
   const area = finite(lot.areaM2) ? lot.areaM2 : G.polygonArea(b) / 1e6;
   const edges = classifyEdges(lot);
-  const front = edges.find((e) => e.kind === 'front');
+  const front = primaryFront(edges);
   if (!front) {
     const bb = G.bbox(b);
     return { areaM2: area, widthM: m(bb.w), depthM: m(bb.h), hasFront: false };

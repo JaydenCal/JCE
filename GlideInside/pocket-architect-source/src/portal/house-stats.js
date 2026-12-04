@@ -75,10 +75,15 @@ export function houseStats(project) {
   for (const r of g.rooms) if (!r.outdoor || r.type === 'carport') pts.push(...r.polygon);
   const b = pts.length ? bbox(pts) : { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   const own = pts.length ? ownSize(pts, g.walls.filter((w) => w.status !== 'demolish')) : null;
+  // A shed (a catalogue shed, or a design named for one with no bedroom or bathroom): its card shows the floor area and the door count, not beds and baths.
+  const doors = project.levels.reduce((n, l) => n + (l.openings || []).filter((o) => o.kind === 'roller_door' || o.kind === 'garage_door').length, 0);
+  const shed = bedrooms === 0 && bathrooms === 0 && (project.levels.some((l) => (l.walls || []).some((w) => w.bldg)) || /\b(sheds?|garages?|carports?|barns?|workshops?)\b/i.test(project.name || ''));
   return {
     bedrooms,
     bathrooms,
     garage,
+    doors,
+    shed,
     floorAreaM2: Math.round(areaMm2 / 1e6),
     widthMm: Math.round(b.maxX - b.minX),
     depthMm: Math.round(b.maxY - b.minY),

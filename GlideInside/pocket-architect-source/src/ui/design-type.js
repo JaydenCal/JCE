@@ -88,12 +88,14 @@ export function buildDesignType(current, typeId, catalogue) {
 export function applyDesignType(store, typeId, catalogue) {
   const next = buildDesignType(store.project, typeId, catalogue);
   const label = DESIGN_TYPES.find((d) => d.id === typeId).label;
+  store.setUI({ placedDesign: null }); // before the swap, so the lot card repaints with the new design's name
   store.apply(`Change to ${label.toLowerCase()}`, (p) => {
     for (const k of Object.keys(p)) delete p[k];
     Object.assign(p, structuredClone(next));
   });
   store.select(null);
-  store.setUI({ activeLevelId: store.project.levels[0].id, levelFilter: 'all' });
+  // The lot card names the placed design: a design of another type is no longer the one placed, so its name and tick go with it.
+  store.setUI({ activeLevelId: store.project.levels[0].id, levelFilter: 'all', placedDesign: null });
   return store.project;
 }
 

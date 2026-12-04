@@ -15,6 +15,7 @@ export const BASIS_LABELS = Object.freeze({ council: 'Council DCP', NSW: 'Codes 
   NSW_INLAND: 'Codes SEPP Inland Code (complying development pathway; exclusions such as bushfire, flood and heritage apply)' });
 const SLOTS = ['front', 'secondaryFront', 'side', 'rear', 'garage'];
 import { plainDeep } from './plain-text.js';
+import { addressedFrontEdge } from './frontage.js';
 import { isNonResidentialZone } from './zone-class.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -390,7 +391,7 @@ export function frontageRuns(lotPolygonMm, roadEdgeIndices) {
  * secondaryEdgeIndices is given. A corner splay takes the primary (larger) road setback and is never the primary
  * frontage itself. With no usable road edge every entry is null.
  */
-export function classifyEdges(lotPolygonMm, frontEdgeIndices, secondaryEdgeIndices = null) {
+export function classifyEdges(lotPolygonMm, frontEdgeIndices, secondaryEdgeIndices = null, primaryEdge = null) {
   const pts = lotPolygonMm.map((p) => ({ x: px(p), y: py(p) }));
   const n = pts.length;
   const len = (i) => Math.hypot(pts[(i + 1) % n].x - pts[i].x, pts[(i + 1) % n].y - pts[i].y);
@@ -405,7 +406,9 @@ export function classifyEdges(lotPolygonMm, frontEdgeIndices, secondaryEdgeIndic
     const runs = frontageRuns(lotPolygonMm, fronts);
     const main = runs.filter((r) => !r.splay);
     if (main.length > 1) {
-      const primary = main.reduce((a, b) => (b.length < a.length ? b : a));
+      // primaryEdge: the edge facing the addressed street (frontage.js addressedFrontEdge) wins over the shortest frontage.
+      const addressed = Number.isInteger(primaryEdge) ? main.find((r) => r.edges.includes(primaryEdge)) : null;
+      const primary = addressed || main.reduce((a, b) => (b.length < a.length ? b : a));
       fronts = [...primary.edges, ...runs.filter((r) => r.splay).flatMap((r) => r.edges)];
       secondaries = main.filter((r) => r !== primary).flatMap((r) => r.edges);
     }
@@ -485,7 +488,7 @@ export function buildEnvelope(lotPolygonMm, frontEdgeIndices, picked, options = 
   const pts = lotPolygonMm.map((p) => ({ x: px(p), y: py(p) }));
   const n = pts.length;
   if (pts.some((p) => !isNum(p.x) || !isNum(p.y))) return null;
-  const kinds = classifyEdges(lotPolygonMm, frontEdgeIndices || [], options.secondaryEdgeIndices || null);
+  const kinds = classifyEdges(lotPolygonMm, frontEdgeIndices || [], options.secondaryEdgeIndices || null, options.primaryEdge ?? null);
   if (!kinds.includes('front') && !kinds.includes('secondaryFront')) return null;
   const need = { front: picked.front, secondaryFront: picked.secondaryFront, side: picked.side, rear: picked.rear };
   const d = kinds.map((k) => {
@@ -589,7 +592,7 @@ export function findCouncil(councils, lgaName) {
 export function siteLotSetbacks(lot, ruleSet, design = {}) {
   const none = (reason) => ({ setbacks: null, envelope: null, attempts: [{ basis: null, reason }] });
   if (!lot || !Array.isArray(lot.boundary) || lot.boundary.length < 3) return none('no lot boundary');
-  const edgeKinds = classifyEdges(lot.boundary, lot.frontEdges || []);
+  const edgeKinds = classifyEdges(lot.boundary, lot.frontEdges || [], null, addressedFrontEdge(lot));
   if (!edgeKinds.includes('front')) return none('street frontage not set');
   const n = lot.boundary.length;
   const len = (i) => Math.hypot(px(lot.boundary[(i + 1) % n]) - px(lot.boundary[i]), py(lot.boundary[(i + 1) % n]) - py(lot.boundary[i]));
@@ -610,5 +613,5 @@ export function siteLotSetbacks(lot, ruleSet, design = {}) {
   const council = state === 'NSW' ? findCouncil(ruleSet && ruleSet.councils, lot.lga) : null;
   const d = pickRulesDetailed(council, inputs, { fallbacks: (ruleSet && ruleSet.fallbacks) || {} });
   if (!d.picked) return { setbacks: null, envelope: null, attempts: d.attempts };
-  return { setbacks: plainDeep({ ...d.picked, edgeKinds, inputs }), envelope: buildEnvelope(lot.boundary, lot.frontEdges || [], d.picked), attempts: d.attempts };
+  return { setbacks: plainDeep({ ...d.picked, edgeKinds, inputs }), envelope: buildEnvelope(lot.boundary, lot.frontEdges || [], d.picked, { primaryEdge: addressedFrontEdge(lot) }), attempts: d.attempts };
 }

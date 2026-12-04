@@ -9,7 +9,8 @@
 // Savings are approximate (a concept tool): they come from the outline of the rooms, not from a redesign.
 
 import * as G from '../model/geometry.js';
-import { lotOf, classifyEdges } from '../model/placement.js';
+import { followHouseName } from '../lotcard/house-name.js';
+import { lotOf, classifyEdges, primaryFront } from '../model/placement.js';
 import { buildingHull, garageDoor, inwardNormalOf, orientedBox } from './lotplan.js';
 import { marginIn, buildableArea, fitPlan, fixPose, applyPose } from './fit-advice.js';
 import { settleSiteItems } from './site-items.js';
@@ -30,7 +31,7 @@ export function houseAxes(project) {
   const box = orientedBox(buildingHull(project));
   if (!box) return { w: { x: 1, y: 0 }, d: { x: 0, y: 1 } };
   const lot = lotOf(project);
-  const front = lot ? classifyEdges(lot).find((e) => e.kind === 'front') : null;
+  const front = lot ? primaryFront(classifyEdges(lot)) : null;
   if (front) {
     const u = G.norm(G.sub(front.b, front.a));
     return Math.abs(G.dot(box.u, u)) >= Math.abs(G.dot(box.v, u)) ? { w: box.u, d: box.v } : { w: box.v, d: box.u };
@@ -246,9 +247,12 @@ export function swapKeeping(store, design) {
   store.apply('Change house design', (p) => {
     const hull = buildingHull(p);
     const c = hull.length >= 3 ? G.polygonCentroid(hull) : null;
+    const oldNames = [p.name, p.placedHouse?.name];
     p.levels = [];
     p.site.tanks = [];
     placeHouse(p, house, kp ? kp.pose : { ...(c ? { x: c.x, y: c.y } : {}), rotation: 0 });
+    followHouseName(p, house.name, oldNames); // the design name and the title block follow the new house, as in swapHouse
+    p.placedHouse = { id: design.id ?? null, name: house.name }; // the lot card, the carousel and Edit design read the placed design from here
     const area = buildableArea(p);
     if (area?.polygon && marginIn(buildingHull(p), area.polygon) < 0) {
       const plan = fitPlan(p);
@@ -267,4 +271,4 @@ export function swapKeeping(store, design) {
 }
 
 /** The street frame's inward normal, exported for callers that label width and depth. */
-export const frontNormal = (lot) => { const f = classifyEdges(lot).find((e) => e.kind === 'front'); return f ? inwardNormalOf(lot, f.index) : null; };
+export const frontNormal = (lot) => { const f = primaryFront(classifyEdges(lot)); return f ? inwardNormalOf(lot, f.index) : null; };

@@ -2,7 +2,9 @@
 // sorted far to near (painter's algorithm), filled in light tones, and only feature edges are stroked (outline, openings, creases),
 // so coplanar triangulation never shows. The section is the model sliced by a vertical plane, with heavy cut lines.
 
+import { buildingWord } from './building-kind.js';
 import * as G from '../../../model/geometry.js';
+import { withDesignRoofType } from '../../../model/derived-roof.js';
 import { terrainAt } from '../../../site/model.js';
 import { buildingHull, orientedBox } from '../../../site/lotplan.js';
 import { PEN, TXT, clean, ink, viewTitle, wrap, polygon, hatch, LabelField, haloText, alongLabel, vtext } from './kit.js';
@@ -25,7 +27,8 @@ export async function collectTriangles(project, catalogue = null) {
   // The house alone, in its own frame (z up from the ground floor level). With a lot loaded the 3D build moves the house with its pad
   // (raise towards the street, or down to the natural ground), which would add that move to every height read from these triangles.
   const lot = project.site?.lot;
-  const bare = lot ? { ...project, site: { ...project.site, lot: { ...lot, boundary: null } } } : project;
+  const bare0 = lot ? { ...project, site: { ...project.site, lot: { ...lot, boundary: null } } } : project;
+  const bare = withDesignRoofType(bare0); // the elevations, roof plan and section all follow the design's roof type (hip or gable)
   const g = buildModel(bare, { catalogue, showRoof: true, statusView: 'proposed', levelFilter: 'all' });
   g.updateMatrixWorld(true);
   const tris = [];
@@ -171,7 +174,22 @@ function clipHalf(poly, a, c) {
  * Draw a projected view. view: { right: {x,y} plan unit vector, f: plan looking direction, top: bool, clip: { a, c } }.
  * map(x, y) gives the sheet point from view coordinates (mm to the right, mm up). Returns the view-space box drawn.
  */
-export function renderView(doc, tris, { f, top = false, clip = null, sheet, cull = true, skipInner = true, light = { x: -0.4, y: -0.5, z: -0.75 }, cutKinds = ['wall', 'slab', 'roof', 'floor'] }) {
+// The projected, depth sorted view of a triangle list is the same whether it is measured (for a sheet scale) or painted, and the sheets measure first and
+// paint after: the result is kept per triangle list and view, so each view is projected once per export.
+const VIEW_CACHE = new WeakMap();
+export function renderView(doc, tris, opts) {
+  const { f, top = false, clip = null, cull = true, skipInner = true } = opts;
+  const k = [f?.x, f?.y, top, clip ? [clip.a.x, clip.a.y, clip.c] : null, cull, skipInner].join('|');
+  let m = VIEW_CACHE.get(tris);
+  if (!m) { m = new Map(); VIEW_CACHE.set(tris, m); }
+  if (!m.has(k)) m.set(k, renderViewRaw(doc, tris, opts));
+  return m.get(k);
+}
+const ROOF_ONLY = new WeakMap();
+/** The roof triangles of a list, the same array each time so the roof plan view is projected once. */
+const roofOnly = (tris) => { let r = ROOF_ONLY.get(tris); if (!r) { r = tris.filter((t) => t.kind === 'roof'); ROOF_ONLY.set(tris, r); } return r; };
+
+function renderViewRaw(doc, tris, { f, top = false, clip = null, sheet, cull = true, skipInner = true, light = { x: -0.4, y: -0.5, z: -0.75 }, cutKinds = ['wall', 'slab', 'roof', 'floor'] }) {
   const right = top ? { x: 1, y: 0 } : { x: -f.y, y: f.x };
   const items = [];
   const polys = [];
@@ -437,6 +455,49 @@ const mergeIntervals = (list) => {
   return out;
 };
 
+/**
+ * One roof profile from the sliced roof faces. Overlapping or duplicate faces (the roofs of overlapping wings, a roof modelled twice) would draw as two
+ * outlines on top of each other: the cut keeps only the upper surface at each position along the section, joined into straight runs.
+ * Input and output are [{ sx, z }, { sx, z }] segments.
+ */
+export function roofEnvelope(segs) {
+  const S = segs.map((q) => (q[0].sx <= q[1].sx ? [q[0], q[1]] : [q[1], q[0]])).filter((q) => q[1].sx - q[0].sx > 1);
+  if (S.length < 2 || S.length > 600) return segs;
+  const zAt = (q, x) => q[0].z + ((q[1].z - q[0].z) * (x - q[0].sx)) / (q[1].sx - q[0].sx);
+  const xs = new Set();
+  for (const q of S) { xs.add(Math.round(q[0].sx * 10) / 10); xs.add(Math.round(q[1].sx * 10) / 10); }
+  // Where two faces cross (a valley) the upper one changes.
+  for (let i = 0; i < S.length; i++) {
+    for (let j = i + 1; j < S.length; j++) {
+      const a = S[i];
+      const b = S[j];
+      const ma = (a[1].z - a[0].z) / (a[1].sx - a[0].sx);
+      const mb = (b[1].z - b[0].z) / (b[1].sx - b[0].sx);
+      if (Math.abs(ma - mb) < 1e-6) continue;
+      const x = (b[0].z - a[0].z + ma * a[0].sx - mb * b[0].sx) / (ma - mb);
+      if (x > Math.max(a[0].sx, b[0].sx) + 0.5 && x < Math.min(a[1].sx, b[1].sx) - 0.5) xs.add(Math.round(x * 10) / 10);
+    }
+  }
+  const X = [...xs].sort((p, q) => p - q);
+  const out = [];
+  let last = null;
+  for (let i = 0; i + 1 < X.length; i++) {
+    const x0 = X[i];
+    const x1 = X[i + 1];
+    if (x1 - x0 < 0.5) continue;
+    const mid = (x0 + x1) / 2;
+    let best = null;
+    for (const q of S) if (q[0].sx <= x0 + 0.6 && q[1].sx >= x1 - 0.6 && (!best || zAt(q, mid) > zAt(best, mid))) best = q;
+    if (!best) { last = null; continue; }
+    const piece = [{ sx: x0, z: zAt(best, x0) }, { sx: x1, z: zAt(best, x1) }];
+    const slope = (piece[1].z - piece[0].z) / (x1 - x0);
+    if (last && Math.abs(last.slope - slope) < 1e-3 && Math.abs(last.seg[1].sx - x0) < 0.6 && Math.abs(last.seg[1].z - piece[0].z) < 1.5) { last.seg[1] = piece[1]; continue; }
+    last = { seg: piece, slope };
+    out.push(last);
+  }
+  return out.map((o) => o.seg);
+}
+
 /** What the section plane cuts: wall pieces, slab and ceiling intervals and the roof profile, in (sx, z) millimetres. */
 export function sectionCut(project, tris, pl) {
   const levels = [...project.levels].sort((p, q) => p.elevation - q.elevation);
@@ -511,7 +572,7 @@ export function sectionCut(project, tris, pl) {
     }
     if (pts.length === 2 && Math.abs(pts[0].sx - pts[1].sx) > 1) segs.push(pts);
   }
-  return { walls, slabs, ceilings, roof: segs };
+  return { walls, slabs, ceilings, roof: roofEnvelope(segs) };
 }
 
 export function sectionScale(project, tris, area, k = 1, axis = 'short') {
@@ -710,7 +771,7 @@ export function drawSection(doc, ctx, tris, area) {
   doc.setFontSize(TXT.body);
   doc.setTextColor(...PEN.grey);
   const from = compassOf({ x: -pl.a.x, y: -pl.a.y }, project.site?.northDeg || 0);
-  doc.text(clean(`Cut across the centre of the house, looking ${from === 'NORTH' ? 'south' : from === 'SOUTH' ? 'north' : from === 'EAST' ? 'west' : 'east'}. Cut walls are hatched, slabs solid. The section line is marked on the floor plans.`), area.x0 + 3, area.y0 + 15);
+  doc.text(clean(`Cut across the centre of the ${buildingWord(ctx.project)}, looking ${from === 'NORTH' ? 'south' : from === 'SOUTH' ? 'north' : from === 'EAST' ? 'west' : 'east'}. Cut walls are hatched, slabs solid. The section line is marked on the floor plans.`), area.x0 + 3, area.y0 + 15);
   scaleBar(doc, area.x0 + 6, area.y1 - 9, n, ds);
   return { n };
 }
@@ -850,7 +911,7 @@ function roofGroups(tris) {
 }
 
 export function roofScale(tris, area, k = 1) {
-  const roofTris = tris.filter((t) => t.kind === 'roof');
+  const roofTris = roofOnly(tris);
   if (!roofTris.length) return null;
   const r = renderView(null, roofTris, { top: true, cull: true, skipInner: false });
   const w = r.bounds.x1 - r.bounds.x0;
@@ -861,7 +922,7 @@ export function roofScale(tris, area, k = 1) {
 /** Roof plan from the roof mesh: each roof painted whole, higher roofs over lower, falls and pitch, dimensions, and a notes panel. */
 export function drawRoofPlan(doc, ctx, tris, area) {
   const { project, k = 1 } = ctx;
-  const roofTris = tris.filter((t) => t.kind === 'roof');
+  const roofTris = roofOnly(tris);
   const aw = area.x1 - area.x0;
   const ah = area.y1 - area.y0;
   if (!roofTris.length) {

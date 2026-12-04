@@ -255,14 +255,18 @@ export function dimLine(doc, a, b, text, { colour = PEN.dim, size = 6, offset = 
   const hw = w / 2 + 0.7;
   // The text is always upright (horizontal), beside the line: centred on a point offset along the normal far enough that the box clears the line.
   const clearT = Math.abs(n.x) * hw + Math.abs(n.y) * hh + 0.9;
-  const tryAt = (f, side) => {
+  const tryAt = (f, side, extra = 0) => {
     const m = G.lerp(A, B, f);
-    const c = { x: m.x + n.x * side * clearT, y: m.y + n.y * side * clearT };
+    const c = { x: m.x + n.x * side * (clearT + extra), y: m.y + n.y * side * (clearT + extra) };
     return { c, box: { x0: c.x - hw, y0: c.y - hh, x1: c.x + hw, y1: c.y + hh } };
   };
   const first = textSide >= 0 ? 1 : -1;
   const cands = [];
   for (const f of [0.5, 0.35, 0.65, 0.22, 0.78]) for (const side of [first, -first]) cands.push(tryAt(f, side));
+  // No clear spot beside the line: slide along it and stand the text off a little further (never left over another label while a clear spot exists).
+  if (field && !cands.some((q) => field.free(q.box, { lines: false }))) {
+    for (const extra of [2.5, 5, 8]) for (const f of [0.5, 0.2, 0.8, 0.35, 0.65, 0.08, 0.92]) for (const side of [first, -first]) cands.push(tryAt(f, side, extra));
+  }
   const pick = (field && cands.find((q) => field.free(q.box, { lines: false }))) || cands[0];
   haloText(doc, text, pick.c.x, pick.c.y + capH / 2, { size, colour, align: 'center', halo: 0.9 });
   return pick.box;
@@ -331,7 +335,8 @@ export function placeCallouts(doc, items, { obstacles = [], avoid = [], area, si
 /** Draw placed call outs: white box with a coloured outline, bold first line, a leader and a dot on the target. */
 export function drawCallouts(doc, placed) {
   for (const c of placed) {
-    const col = c.colour || PEN.ink;
+    // Owner rule 30/11/2026: no coloured notes. The box, its leader and its dot are black; the text always was.
+    const col = PEN.ink;
     doc.setDrawColor(...col);
     doc.setLineWidth(0.15);
     doc.setLineDashPattern([], 0);
@@ -547,3 +552,29 @@ export function withSuperscripts(doc) {
     },
   });
 }
+
+// Owner rule (30/11/2026): every note, label, level and RL tag, dimension string, caption, legend and title block text in a plan set is black, and so are the
+// dimension lines, arrows, leaders and the concept stamp box. Meaningful linework (red lot boundary, setback lines, the aerial) keeps its colour, as do hatches and fills.
+// Every sheet draws through this wrapper, so a text colour set anywhere in the sheet code (including the shared eng kit, and the engineering plan set in eng/index.js) comes out black.
+export const BLACK_TEXT = [0, 0, 0];
+const ANNOTATION_RGB = [[0, 112, 140] /* PEN.dim */, [11, 122, 133] /* teal level and dimension leaders */, [20, 48, 74] /* navy */, [184, 26, 26] /* concept stamp border */, [196, 32, 32] /* PEN.tag: section plane and level callout rings */];
+const isLight = (a) => (typeof a[0] === 'string' ? /^#?(f{3}|f{6})$/i.test(a[0].trim()) : a.length >= 3 ? a.slice(0, 3).every((v) => Number(v) >= 200) : Number(a[0]) >= 200);
+const isAnnotation = (a) => a.length >= 3 && ANNOTATION_RGB.some((c) => c[0] === a[0] && c[1] === a[1] && c[2] === a[2]);
+export function blackInk(doc) {
+  return new Proxy(doc, {
+    get(t, prop) {
+      // Light text (white on a dark band) stays light; every other text colour prints black.
+      if (prop === 'setTextColor') return (...a) => (isLight(a) ? t.setTextColor(...a) : t.setTextColor(0, 0, 0));
+      if (prop === 'setDrawColor' || prop === 'setFillColor') return (...a) => t[prop](...(isAnnotation(a) ? BLACK_TEXT : a));
+      const v = t[prop];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
+}
+
+/** " Levels: lidar-1m" or " Levels: dem-5m (no-keys)" in the PDF subject, so a live export says which ground levels it used and why. */
+export function levelsDebug(project) {
+  const es = project?.site?.lot?.provenance?.elevation?.elevationSource;
+  return es?.kind ? `. Levels: ${es.kind}${es.reason && es.reason !== 'ok' ? ` (${es.reason})` : ''}` : '';
+}
+

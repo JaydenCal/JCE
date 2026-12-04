@@ -8,6 +8,22 @@ import { placeHouse, defaultPose, fitsLot, houseBounds } from './place-house.js'
 import { runPoseSession } from './pose-session.js';
 import { autoPose } from './auto-place.js';
 import { lotOf } from '../model/placement.js';
+import { followHouseName } from '../lotcard/house-name.js';
+import { hasBuilding } from '../ui/place-choice.js';
+
+/**
+ * What Place does to the design (called by the pose session for the preview and for the commit): Replace house clears the old house first, and
+ * the design name and the title block follow the placed house (also for the first house placed on an empty design).
+ */
+export function placeLibraryHouse(p, house, ps, { design = null, replace = false } = {}) {
+  const oldNames = [p.name, p.placedHouse?.name];
+  const empty = !hasBuilding(p);
+  if (replace) { p.levels = []; p.site.tanks = []; delete p.placedHouse; }
+  const record = placeHouse(p, house, ps);
+  if (design) p.placedHouse = { id: design.id ?? null, name: design.name || house.name || '' };
+  if (replace || empty) followHouseName(p, design?.name || house.name, oldNames);
+  return record;
+}
 
 /**
  * startPlacement({ store, editor, house, lot, onDone, onCancel, initialPose, fit }) returns { setPose, getPose, commit, cancel }.
@@ -43,6 +59,6 @@ export function startPlacement({ store, editor, house, lot = null, host = docume
   const describe = `${(b.width / 1000).toFixed(1)} x ${(b.depth / 1000).toFixed(1)} m. Drag the house to move it. Drag the gold handle to turn it, Shift for 15 degree steps. Arrow keys nudge 0.5 m (Shift 0.1 m). Q and E turn 15 degrees (Shift 1 degree).${tooBig ? ' This house is larger than the lot.' : ''}${note}`;
   return runPoseSession({
     store, editor, host, reposeOnLot: (p) => (lotOf(p) ? autoPose(structuredClone(p), house).pose || null : null), title: `Place ${house.name || 'house'}`, describe, fit, initialPose: pose,
-    apply: (p, ps) => { if (replace) { p.levels = []; p.site.tanks = []; delete p.placedHouse; } placeHouse(p, house, ps); if (design) p.placedHouse = { id: design.id ?? null, name: design.name || house.name || '' }; }, commitLabel: 'Place house', commitText: 'Place house', onDone, onCancel,
+    apply: (p, ps) => placeLibraryHouse(p, house, ps, { design, replace }), commitLabel: 'Place house', commitText: 'Place house', onDone, onCancel,
   });
 }

@@ -4,13 +4,18 @@
 // hatched, driveway and crossover, road reserve with a red PHANTOM centreline, setback dimensions, FFL and NSL at the house corners,
 // boxed call outs, a legend and notes on the right. Every label goes through one registry so that text never lands on text.
 
+import { buildingKind, buildingNoun, buildingWord } from './building-kind.js';
 import * as G from '../../../model/geometry.js';
 import { terrainAt } from '../../../site/model.js';
 import {
-  boundaryDims, roadReserve, buildingRings, buildingHull, orientedBox, deriveDriveway, clearances, lotLabelLines,
+  boundaryDims, roadReserve, buildingRings, buildingHull, orientedBox, deriveDriveway, deriveDriveways, drivewaysOff, clearances, lotLabelLines,
 } from '../../../site/lotplan.js';
 import { extraWays, pavedSummary, HATCH_KIND, MATERIALS as PAVE_MATERIALS } from '../../../site/pavedways.js';
-import { northArrow, scaleBar } from '../pdf.js';
+import { northArrow, scaleBar, planGeometry } from '../pdf.js';
+import { wallShapes } from '../shared.js';
+import { drawRoomLabels as drawFloorLabels } from '../planset/labels.js';
+import { edgeClearances, EXISTING_HATCH } from '../planset/site.js';
+import { existingBuildingsOf, EXISTING_LABEL } from '../../../site/existing-buildings.js';
 import {
   PEN, PHANTOM, PHANTOM_LEN, TXT, clean, wrap, fit, ink, polygon, hatch, clippedPolyline, clipPolygon, dimLine, placeCallouts, drawCallouts,
   viewTitle, boxOfPts, overlap, inflate, haloText, alongLabel, LabelField, clipSegment,
@@ -20,6 +25,7 @@ import { nearestTown } from './towns.js';
 import { BODY } from './frame.js';
 import { drawGroundLayer, streamMark, contourPen, levelsNote, fmtM } from '../planset/contours.js';
 import { levelsModel } from '../planset/levels.js';
+import { levelsSource } from '../planset/levels-source.js';
 import { siteAreaOf, fmtArea, lotIdLines } from './area.js';
 
 export const SITE_SCALES = [100, 200, 250, 500, 1000, 2000];
@@ -39,7 +45,7 @@ export function siteFacts(project) {
   const rings = buildingRings(project);
   const hull = buildingHull(project);
   const obox = orientedBox(hull);
-  return { lot, rings, hull, obox, reserve: roadReserve(lot), drive: deriveDriveway(project), clear: clearances(project), paved: pavedSummary(project).byMaterial.map((e) => e.material) };
+  return { lot, rings, hull, obox, reserve: roadReserve(lot), drives: deriveDriveways(project), drive: deriveDriveway(project), drivesOff: drivewaysOff(project), clear: clearances(project), paved: pavedSummary(project).byMaterial.map((e) => e.material) };
 }
 
 const ptsOf = (flat) => {
@@ -251,6 +257,7 @@ const ROAD_NAME = (lot, facts = null) => frontageRoadName(lot, facts);
  * Draw the site plan into SITE_VP. Returns { n, ds, label, T, turnDeg, northDeg, facts }.
  * ctx: { project, k, paper, underlays: { site: { url, rect } } }.
  */
+const catalogue0 = (ctx) => ctx.catalogue || null;
 export function drawSitePlan(doc, ctx) {
   const { project } = ctx;
   const vp = SITE_VP;
@@ -326,8 +333,8 @@ export function drawSitePlan(doc, ctx) {
   }
 
   // 4. Proposed works: driveway and crossover, eaves, then the dwelling
-  const drive = facts.drive;
-  if (drive?.ok) {
+  const drives = facts.drives || (facts.drive?.ok ? [facts.drive] : []); // one per garage door facing the street
+  for (const drive of drives) {
     const dp = clipPolygon(drive.polygon.map(T), rect);
     if (dp.length > 2) { doc.setFillColor(255, 255, 255); polygon(doc, dp, 'F'); hatch(doc, dp, drive.manual ? HATCH_KIND[drive.material] || 'hardstand' : 'hardstand'); }
     ink(doc, PEN.proposed);
@@ -348,6 +355,27 @@ export function drawSitePlan(doc, ctx) {
       stroke(pc.ring);
     }
   }
+  // Existing buildings on the lot (project.site.existingBuildings): grey hatch at 135 degrees and a label, never the proposed hatch (src/site/existing-buildings.js).
+  for (const e of existingBuildingsOf(project)) {
+    const sp = e.poly.map(T);
+    const cq = clipPolygon(sp, rect);
+    if (cq.length < 3) continue;
+    doc.setFillColor(232, 233, 236);
+    polygon(doc, cq, 'F');
+    hatch(doc, cq, 'proposed', EXISTING_HATCH);
+    doc.setDrawColor(96, 100, 108);
+    doc.setLineWidth(0.3);
+    polygon(doc, cq, 'S');
+    const c = T(G.polygonCentroid(e.poly));
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(TXT.label);
+    const nm = String(e.name || EXISTING_LABEL).toUpperCase();
+    const w = doc.getTextWidth(nm);
+    doc.setFillColor(255, 255, 255);
+    doc.rect(c.x - w / 2 - 0.8, c.y - 2.6, w + 1.6, 4.2, 'F');
+    ink(doc, PEN.ink);
+    doc.text(nm, c.x, c.y + 0.6, { align: 'center' });
+  }
   const overhang = Math.max(...project.levels.map((l) => l.roof?.overhang || 0), 0);
   if (facts.hull.length > 2 && overhang > 0) {
     doc.setDrawColor(...PEN.proposed);
@@ -359,6 +387,48 @@ export function drawSitePlan(doc, ctx) {
   const ground = [...project.levels].sort((a, b) => a.elevation - b.elevation)[0];
   const footRings = [];
   for (const r of ground?.rooms || []) if (r.status !== 'demolish' && (!r.outdoor || r.roofed) && r.polygon?.length > 2) footRings.push(r.polygon);
+  const floor = !!ctx.floor && !!ground;
+  let roomRows = [];
+  if (floor) {
+    // Floor layout (no aerial sheet): the ground floor plan drawn inside the footprint, in the site transform (the house as placed on the lot).
+    const shapes = wallShapes(ground);
+    doc.setFillColor(255, 255, 255);
+    for (const ring of footRings) polygon(doc, ring.map(T), 'F');
+    planGeometry(doc, { level: ground, shapes, scale: ds }, T, false, catalogue0(ctx));
+    // Names and areas go straight on the plan when the scale is large enough to read them; at a small scale they go on an enlarged
+    // copy of the floor layout in a clear corner of the sheet (the plan itself then carries walls, doors and windows only).
+    const hs = facts.hull.length ? G.bbox(facts.hull.map(T)) : null;
+    const lotS = G.bbox(lot.boundary.map(T));
+    let inset = null;
+    if (n > 250 && hs) {
+      for (const kk of [100, 125, 150, 200, 250]) {
+        const r = n / kk;
+        const w = hs.w * r + 10;
+        const h = hs.h * r + 15;
+        const spots = [{ x: rect.x1 - w - 3, y: rect.y0 + 3 }, { x: rect.x0 + 3, y: rect.y1 - h - 3 }, { x: rect.x1 - w - 3, y: rect.y1 - h - 3 }, { x: rect.x0 + 3, y: rect.y0 + 16 }];
+        const sp = spots.find((q) => q.x >= rect.x0 && q.y >= rect.y0 && q.x + w <= rect.x1 && q.y + h <= rect.y1 && (q.x > lotS.maxX + 4 || q.x + w < lotS.minX - 4 || q.y > lotS.maxY + 4 || q.y + h < lotS.minY - 4) && !(q.x < rect.x0 + 85 && q.y < rect.y0 + 14));
+        if (sp) { inset = { kk, r, w, h, ...sp }; break; }
+      }
+    }
+    if (inset) {
+      const T2 = (p) => { const q = T(p); return { x: inset.x + 5 + (q.x - hs.minX) * inset.r, y: inset.y + 10 + (q.y - hs.minY) * inset.r }; };
+      doc.setFillColor(255, 255, 255);
+      ink(doc, PEN.ink);
+      doc.setLineWidth(0.3);
+      doc.rect(inset.x, inset.y, inset.w, inset.h, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(TXT.label);
+      doc.setTextColor(...PEN.ink);
+      doc.text(`${buildingNoun(ctx.project)} FLOOR LAYOUT AT 1:${inset.kk}`, inset.x + 3, inset.y + 5.5);
+      planGeometry(doc, { level: ground, shapes, scale: inset.kk }, T2, false, catalogue0(ctx));
+      const lf2 = drawFloorLabels(doc, { content: { level: ground, shapes, dims: [] }, T: T2, catalogue: catalogue0(ctx), bounds: { x0: inset.x, y0: inset.y + 8, x1: inset.x + inset.w, y1: inset.y + inset.h }, extra: [] });
+      roomRows = lf2.schedule || [];
+      field.addBox({ x0: inset.x, y0: inset.y, x1: inset.x + inset.w, y1: inset.y + inset.h });
+    } else {
+      const lf = drawFloorLabels(doc, { content: { level: ground, shapes, dims: [] }, T, catalogue: catalogue0(ctx), bounds: rect, extra: [] });
+      roomRows = lf.schedule || [];
+    }
+  } else {
   doc.setFillColor(255, 255, 255);
   for (const ring of footRings) polygon(doc, ring.map(T), 'F');
   for (const ring of footRings) hatch(doc, ring.map(T), 'proposed');
@@ -367,6 +437,7 @@ export function drawSitePlan(doc, ctx) {
   for (const w of ground?.walls || []) {
     if (w.kind !== 'exterior' || w.status === 'demolish') continue;
     stroke(G.wallPolygon(w));
+  }
   }
   const houseSheet = facts.hull.length ? boxOfPts(facts.hull.map(T), 1.2) : null;
   if (houseSheet) field.addBox(houseSheet);
@@ -398,11 +469,14 @@ export function drawSitePlan(doc, ctx) {
   }
 
   // 7. Setback dimensions to the house
-  for (const row of facts.clear.rows) {
+  const clearRows = floor
+    ? edgeClearances(facts.hull, lot.boundary).map((r) => ({ from: r.from, to: r.to, clearanceM: r.d / 1000, status: 'ok' })) // the house to every boundary
+    : facts.clear.rows;
+  for (const row of clearRows) {
     if (!row.from || !row.to || row.clearanceM > 40) continue;
     const a = T(row.from);
     const b = T(row.to);
-    if (Math.hypot(a.x - b.x, a.y - b.y) < 9) continue;
+    if (Math.hypot(a.x - b.x, a.y - b.y) < (floor ? 2.5 : 9)) continue;
     const col = row.status === 'outside' ? PEN.envelope : PEN.dim;
     const bx = dimLine(doc, a, b, `${row.clearanceM.toFixed(2)} m`, { colour: col, size: TXT.body, textSide: 1, field });
     field.addSeg(a, b);
@@ -546,15 +620,35 @@ export function drawSitePlan(doc, ctx) {
     lotLines.forEach((l, i) => haloText(doc, l, cx, lotLabelBox.y0 + 5 + i * 5.6, { size: sizes[i] || TXT.label, bold: true, colour: bcol, align: 'center', halo: HALO }));
   }
 
+  // 12b. Substituted levels (no 1 m LiDAR at export): stated on the lot in black, as the residential and commercial C100 do (planset/levels-source.js).
+  const lsrc = levelsSource(lot);
+  if (lsrc?.label && lotPoly.length >= 3) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(TXT.label);
+    const tw = doc.getTextWidth(lsrc.label) + 2;
+    const at = (cx, cy) => { const x = Math.min(rect.x1 - tw / 2 - 1, Math.max(rect.x0 + tw / 2 + 1, cx)); const y = Math.min(rect.y1 - 3, Math.max(rect.y0 + 16, cy)); return { x0: x - tw / 2, y0: y - 3, x1: x + tw / 2, y1: y + 1.2 }; };
+    // Inside the lot first (under its own label, then anywhere clear), then just outside it, clear of the bearings, dimensions and other text.
+    const inLot = (q) => [{ x: q.x0, y: q.y0 }, { x: q.x1, y: q.y0 }, { x: q.x1, y: q.y1 }, { x: q.x0, y: q.y1 }].every((c) => G.pointInPolygon(c, lotPoly));
+    const inside = [];
+    if (lotLabelBox) inside.push(at((lotLabelBox.x0 + lotLabelBox.x1) / 2, lotLabelBox.y1 + 3.6));
+    for (const fy of [0.85, 0.7, 0.55, 0.4, 0.25, 0.12, 0.93]) for (const fx of [0.5, 0.35, 0.65]) inside.push(at(lb.minX + lb.w * fx, lb.minY + lb.h * fy));
+    const outside = [6, 10, 14].flatMap((d) => [at((lb.minX + lb.maxX) / 2, lb.maxY + d), at((lb.minX + lb.maxX) / 2, lb.minY - d + 3)]);
+    const b = inside.find((q) => inLot(q) && field.free(q, { soft: false })) || outside.find((q) => field.free(q, { soft: false }))
+      || inside.find((q) => inLot(q) && field.free(q, { lines: false })) || inside.find(inLot) || outside[0];
+    field.addBox(b);
+    haloText(doc, lsrc.label, (b.x0 + b.x1) / 2, b.y1 - 1.2, { size: TXT.label, bold: true, colour: [0, 0, 0], align: 'center', halo: HALO });
+  }
+
   // 13. Call outs
   const items = [];
   const hc = facts.obox ? T(facts.obox.centre) : null;
   const footprint = footRings.reduce((a, r) => a + G.polygonArea(r) / 1e6, 0);
-  if (hc) items.push({ id: 'house', lines: ['PROPOSED DWELLING', ctx.levels?.has || lot.floorRL != null ? `FFL ${(ctx.levels?.has ? ctx.levels.floorRL : lot.floorRL).toFixed(2)} (${lot.floorRLAuto === false ? 'set' : 'from the ground at the house'})` : 'FFL to be set', `Footprint ${footprint.toFixed(0)} m²`], at: hc, colour: PEN.proposed });
-  if (drive?.ok) {
-    items.push({ id: 'drive', lines: ['PROPOSED DRIVEWAY', `${(drive.widthMm / 1000).toFixed(1)} m wide, concrete`], at: T(drive.centre[Math.floor(drive.centre.length * 0.55)]), colour: PEN.proposed });
-    items.push({ id: 'cross', lines: ['PROPOSED CROSSOVER', 'Council approval required'], at: T(G.lerp(drive.crossover.from, drive.crossover.to, 0.5)), colour: PEN.proposed });
-  }
+  if (hc) items.push({ id: 'house', lines: [`PROPOSED ${buildingNoun(ctx.project)}`, ctx.levels?.has || lot.floorRL != null ? `FFL ${(ctx.levels?.has ? ctx.levels.floorRL : lot.floorRL).toFixed(2)} (${lot.floorRLAuto === false ? 'set' : `from the ground at the ${buildingWord(ctx.project)}`})` : 'FFL to be set', `Footprint ${footprint.toFixed(0)} m²`], at: hc, colour: PEN.proposed });
+  drives.forEach((drive, k) => {
+    const sfx = drives.length > 1 ? ` ${k + 1}` : '';
+    items.push({ id: `drive${k || ''}`, lines: [`PROPOSED DRIVEWAY${sfx}`, `${(drive.widthMm / 1000).toFixed(1)} m wide, concrete`], at: T(drive.centre[Math.floor(drive.centre.length * 0.55)]), colour: PEN.proposed });
+    items.push({ id: `cross${k || ''}`, lines: [`PROPOSED CROSSOVER${sfx}`, 'Council approval required'], at: T(G.lerp(drive.crossover.from, drive.crossover.to, 0.5)), colour: PEN.proposed });
+  });
   if (AUTO_ROAD && facts.reserve[0]) {
     // Road call outs point at the part of the road that is on the sheet (the reserve lines run on past the viewport edge).
     const L = facts.reserve[0].lines;
@@ -577,7 +671,7 @@ export function drawSitePlan(doc, ctx) {
   const avoid = [...field.segs];
   const addRing = (pts) => pts.forEach((q, i) => avoid.push([T(q), T(pts[(i + 1) % pts.length])]));
   addRing(lot.boundary);
-  if (drive?.ok) { addRing(drive.polygon); addRing(drive.crossover.polygon); }
+  for (const drive of drives) { addRing(drive.polygon); addRing(drive.crossover.polygon); }
   const placed = placeCallouts(doc, items.filter((it) => it.at.x > rect.x0 + 4 && it.at.x < rect.x1 - 4 && it.at.y > rect.y0 + 4 && it.at.y < rect.y1 - 4), { obstacles: [...field.boxes], avoid, area: rect, size: TXT.body });
   drawCallouts(doc, placed.map((p) => ({ ...p, size: TXT.body })));
 
@@ -589,7 +683,7 @@ export function drawSitePlan(doc, ctx) {
   doc.setLineDashPattern([], 0);
   doc.setLineWidth(0.5);
   doc.rect(vp.x0, vp.y0, vp.x1 - vp.x0, vp.y1 - vp.y0);
-  return { n, ds, label, T, turnDeg: view.turnDeg, northDeg: view.northDeg, focus: view.focus, windowPlan: view.windowPlan, facts, aerial, palette: pal, ground: gl };
+  return { roomRows, n, ds, label, T, turnDeg: view.turnDeg, northDeg: view.northDeg, focus: view.focus, windowPlan: view.windowPlan, facts, aerial, palette: pal, ground: gl };
 }
 
 function noLotMessage(doc, ctx, vp) {
@@ -665,10 +759,10 @@ export function drawSitePanel(doc, ctx, site) {
     ...(AUTO_ROAD ? [['Road centreline (phantom, indicative)', sample((cx, cy) => { doc.setDrawColor(...PEN.phantom); doc.setLineWidth(0.5); doc.setLineDashPattern([5, 1.2, 1.2, 1.2, 1.2, 1.2], 0); doc.line(cx, cy, cx + sw, cy); doc.setLineDashPattern([], 0); })], ['Kerb and gutter', sample((cx, cy) => { doc.setDrawColor(...PEN.road); doc.setLineWidth(0.4); doc.line(cx, cy, cx + sw, cy); })]] : []),
     ...(site?.ground?.stroked ? [[`Existing contour, ${fmtM(site.ground.interval.minor)} m`, sample((cx, cy) => { const pm = contourPen({ major: false }); const pj = contourPen({ major: true }); doc.setDrawColor(...pm.colour); doc.setLineWidth(pm.width); doc.setLineDashPattern(pm.dash, 0); doc.line(cx, cy - 0.9, cx + 6, cy - 0.9); doc.setDrawColor(...pj.colour); doc.setLineWidth(pj.width); doc.setLineDashPattern(pj.dash, 0); doc.line(cx + 7, cy + 0.9, cx + sw, cy + 0.9); doc.setLineDashPattern([], 0); })]] : []),
     ['Dimension to boundary', sample((cx, cy) => { doc.setDrawColor(...PEN.dim); doc.setLineWidth(0.13); doc.line(cx, cy, cx + sw, cy); doc.setLineWidth(0.25); doc.line(cx, cy - 1, cx, cy + 1); doc.line(cx + sw, cy - 1, cx + sw, cy + 1); })],
-    ['Proposed works', sample((cx, cy) => { const p = rectP(cx, cy); hatch(doc, p, 'proposed'); doc.setDrawColor(...PEN.proposed); doc.setLineWidth(0.4); polygon(doc, p, 'S'); })],
+    [buildingKind(ctx.project) === 'dwelling' ? 'Proposed works' : `Proposed ${buildingWord(ctx.project)}`, sample((cx, cy) => { const p = rectP(cx, cy); hatch(doc, p, 'proposed'); doc.setDrawColor(...PEN.proposed); doc.setLineWidth(0.4); polygon(doc, p, 'S'); })],
     ...(site?.facts?.paved?.length
       ? site.facts.paved.map((mat) => [`${PAVE_MATERIALS[mat].label} (driveway or road)`, sample((cx, cy) => hatch(doc, rectP(cx, cy), HATCH_KIND[mat]))])
-      : [['Hardstand (driveway)', sample((cx, cy) => hatch(doc, rectP(cx, cy), 'hardstand'))], ['Concrete (crossover)', sample((cx, cy) => hatch(doc, rectP(cx, cy), 'concrete'))]]),
+      : site?.facts?.drivesOff ? [] : [['Hardstand (driveway)', sample((cx, cy) => hatch(doc, rectP(cx, cy), 'hardstand'))], ['Concrete (crossover)', sample((cx, cy) => hatch(doc, rectP(cx, cy), 'concrete'))]]),
     ...(AUTO_ROAD ? [['Road pavement', sample((cx, cy) => { const q = rectP(cx, cy); hatch(doc, q, 'road', { angle: 0, width: 0.12, colour: [90, 94, 102] }); doc.setDrawColor(...PEN.road); doc.setLineWidth(0.3); doc.line(cx, cy - 1.8, cx + sw, cy - 1.8); doc.line(cx, cy + 1.8, cx + sw, cy + 1.8); })], ['Footpath', sample((cx, cy) => hatch(doc, rectP(cx, cy), 'footpath'))]] : []),
   ];
   if (isRuralLot(site?.facts?.lot)) for (let i = items.length - 1; i >= 0; i--) if (/^(Kerb and gutter|Footpath)$/.test(items[i][0])) items.splice(i, 1);
@@ -692,6 +786,7 @@ export function drawSitePanel(doc, ctx, site) {
 
   // Notes
   const notes = siteNotes(project, { aerial, sheet: ctx.analysisNumber, focus: !!site?.focus, ground: site?.ground || null });
+  if (site?.roomRows?.length) notes.push('Ground floor layout shown. Rooms too small to name are tagged: ' + site.roomRows.map((r) => `${r.n} ${r.name}${r.area ? ' ' + r.area : ''}`).join(', ') + '.');
   const nh = BODY.y1 - y;
   doc.setLineWidth(0.5);
   ink(doc, PEN.ink);
@@ -717,13 +812,13 @@ export function siteNotes(project, { aerial = false, sheet = null, focus = false
     'Concept only. To be verified by a suitably qualified person before any use for approval or construction.',
     lot?.source === 'upload' ? 'Boundary supplied by user, not checked against title. It is indicative only and is not a survey. A registered survey is required.' : 'Boundaries are from the cadastre, are indicative only, and are not a survey. A registered survey is required.',
   ];
-  if (focus) out.push('Large lot: this sheet shows the house and its surrounds. The whole lot is shown on the key plan, with the area covered by this sheet outlined.');
+  if (focus) out.push(`Large lot: this sheet shows the ${buildingWord(project)} and its surrounds. The whole lot is shown on the key plan, with the area covered by this sheet outlined.`);
   if (aerial) out.push('The aerial underlay is reduced in resolution and is for orientation only. It is not for measurement. Cadastre drawn in red over the aerial.'.replace(lot?.source === 'upload' ? 'Cadastre drawn' : '', lot?.source === 'upload' ? 'Boundary drawn' : ''));
   if (lot?.setbacks) out.push(`Setbacks are indicative${lot.setbacks.council ? ` (${clean(lot.setbacks.council)})` : ''}. The sources, the figures provided and the items to confirm are on ${sheet ? `sheet ${sheet}` : 'the site analysis sheet'}. A figure marked check with council is not confirmed.`);
   else if (lot) out.push('Council setbacks are not loaded for this lot. The envelope is not shown.');
   if (ground?.note) out.push(ground.note);
   else if (lot?.terrain || lot?.contours?.length) out.push(levelsNote(lot, { minor: 0.5 }));
-  if (lot?.floorRL != null) out.push(`FFL ${lot.floorRL.toFixed(2)} m AHD ${lot.floorRLAuto ? 'is assumed from the ground level at the house, not designed' : 'as set by the designer'}. NSL is the natural surface level from the terrain model at each house corner.`);
+  if (lot?.floorRL != null) out.push(`FFL ${lot.floorRL.toFixed(2)} m AHD ${lot.floorRLAuto ? `is assumed from the ground level at the ${buildingWord(project)}, not designed` : 'as set by the designer'}. NSL is the natural surface level from the terrain model at each ${buildingWord(project)} corner.`);
   if (lot?.floorRL != null && lot?.terrain) {
     const bx = orientedBox(buildingHull(project));
     if (bx) {
@@ -732,11 +827,11 @@ export function siteNotes(project, { aerial = false, sheet = null, focus = false
         const rl = terrainAt(lot.terrain, bx.centre.x + bx.u.x * hw * a + bx.v.x * hd * b, bx.centre.y + bx.u.y * hw * a + bx.v.y * hd * b);
         return rl != null && rl > lot.floorRL + 0.05;
       });
-      if (cut) out.push('FFL is below the natural surface at one or more house corners. Cut is required at those corners: refer to site works.');
+      if (cut) out.push(`FFL is below the natural surface at one or more ${buildingWord(project)} corners. Cut is required at those corners: refer to site works.`);
     }
   }
   out.push('Services, easements, trees, flood and bushfire overlays are not shown. Before You Dig Australia plans and a section 10.7 or equivalent certificate are required.');
-  out.push('Driveway and crossover are indicative. Crossover location, width and levels need council approval.');
+  if (!drivewaysOff(project)) out.push('Driveway and crossover are indicative. Crossover location, width and levels need council approval.');
   return out;
 }
 
@@ -850,8 +945,17 @@ export function drawLocality(doc, box, ctx, { key = false, window: win = null } 
     }
   }
   // Surrounding cadastre (the wider set when the host supplied one for the locality)
-  doc.setDrawColor(...pal.neighbour);
-  doc.setLineWidth(key ? 0.12 : pal.neighbourW);
+  if (aerial) {
+    // Over the aerial the surrounding lots are thin white lines on a dark halo (readable on light and dark ground); the subject lot stays red.
+    doc.setDrawColor(24, 28, 34);
+    doc.setLineWidth(key ? 0.34 : 0.5);
+    for (const nb of ctx.locNeighbours || lot.neighbours || []) clippedPolyline(doc, (nb.ring || []).map(T), rect, true);
+    doc.setDrawColor(255, 255, 255);
+    doc.setLineWidth(key ? 0.12 : 0.2);
+  } else {
+    doc.setDrawColor(...pal.neighbour);
+    doc.setLineWidth(key ? 0.12 : pal.neighbourW);
+  }
   for (const nb of ctx.locNeighbours || lot.neighbours || []) clippedPolyline(doc, (nb.ring || []).map(T), rect, true);
   const own = clipPolygon(lot.boundary.map(T), rect);
   doc.setDrawColor(...(lot.proposed ? PEN.proposed : pal.boundary));

@@ -9,7 +9,7 @@ import { parseDesign } from '../../ui/design-file.js';
 import { houseStats } from '../house-stats.js';
 
 export const statsLine = (s) => [
-  s.bedrooms ? `${s.bedrooms} bed` : null, s.bathrooms ? `${s.bathrooms} bath` : null, s.garage ? `${s.garage} car` : null,
+  s.bedrooms ? `${s.bedrooms} bed` : null, s.bathrooms ? `${s.bathrooms} bath` : null, s.shed && s.doors ? `${s.doors} ${s.doors === 1 ? 'door' : 'doors'}` : null, s.garage ? `${s.garage} car` : null,
   `${s.floorAreaM2} m²`, sizeLabel(s), `${s.storeys} ${s.storeys === 1 ? 'storey' : 'storeys'}`,
 ].filter(Boolean).join(' · ');
 

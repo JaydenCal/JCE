@@ -9,6 +9,9 @@ import { systemPromptFor } from '../../src/premium/ai/prompt.js';
 import { estimateTokens } from '../../src/premium/ai/context.js';
 import { buildTools, isCommercialContext } from '../../src/premium/ai/tools.js';
 import { readConfig } from './config.js';
+import { createLidarSource } from './elevation-lidar.js';
+import { applyExportLevels, terrainBox, LIDAR_EXPORT_MS } from './export-levels.js';
+import { createCache } from './site.js';
 import { HttpError, json, errorResponse, corsHeaders, readJson, readText, clientIp, bearerToken, withSecurityHeaders, setTrustForwardedHeaders } from './http.js';
 import { authenticate, issueToken, coversProject, readOrgToken as readOrgTokenRaw, verifyToken } from './entitlement.js';
 import * as stripe from './stripe.js';
@@ -45,6 +48,9 @@ export function createApp({ store, env = {}, fetchImpl, now = () => Date.now(), 
   const iso = (ms = now()) => new Date(ms).toISOString();
 
   const site = createSite({ store, fetchImpl, now });
+  // PDF export only (never the lot load path): 1 m LiDAR levels when the ELVIS secrets are set, about 10 s, cached per lot.
+  const exportLidar = createLidarSource({ fetchImpl: doFetch, env, now, cache: createCache({ now }), budgetMs: LIDAR_EXPORT_MS });
+  const exportLevelsCache = createCache({ now, max: 50 });
   const projects = createProjects({ store, files, config, now });
   // Builder and client portal (lib/portal.js). It needs a portal store: D1 in production (the Worker passes one), memory in tests
   // and local development. Other stores (Upstash) cannot hold it, so those hosts answer 503 PORTAL_NOT_CONFIGURED.
@@ -653,6 +659,15 @@ export function createApp({ store, env = {}, fetchImpl, now = () => Date.now(), 
       if (pdfGuard) await store.releasePdfSet(ent.id).catch(() => null);
     };
 
+    // 1 m LiDAR levels in the PDF, else the 5 m levels with the label. After the rate limit and the one-set check, so a refused or repeated request
+    // never pays for tile reads. Never throws, about 10 s at most.
+    let levels = null;
+    if (type === 'pdf') {
+      levels = await applyExportLevels(project, { lidarSource: exportLidar, cache: exportLevelsCache, now });
+      // Debug for a live test: why the 1 m levels were or were not used (x-gi-levels header and a Worker log line). Never any key or signature.
+      console.log(JSON.stringify({ event: 'export_levels', status: levels.status, reason: levels.reason || null, keys: exportLidar.enabled(), ms: levels.ms ?? null, note: levels.note ? String(levels.note).slice(0, 140) : null }));
+    }
+
     let mod;
     try {
       mod = await exporters();
@@ -711,14 +726,48 @@ export function createApp({ store, env = {}, fetchImpl, now = () => Date.now(), 
         'content-length': String(file.bytes.byteLength),
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
+        ...(levels ? { 'x-gi-levels': `${levels.status};reason=${levels.reason || 'none'};keys=${exportLidar.enabled() ? 'set' : 'missing'}${levels.ms != null ? `;ms=${Math.round(levels.ms)}` : ''}`, 'access-control-expose-headers': 'x-gi-levels' } : {}),
         ...(type === 'html' ? { 'content-security-policy': 'sandbox' } : {}),
       },
     });
   }
 
+  // The 1 m LiDAR ground levels for a lot, for a PDF that is built in the browser (the same applyExportLevels the server PDF uses, so both say the same
+  // thing). Body { lot }: the lot's terrain grid and origin. Answers the levels and why they are (or are not) 1 m. Rate limited per address.
+  async function exportLevelsRoute(request) {
+    if ((await store.hitRate(`levels:ip:${clientIp(request)}`, 3600, now())) > 30) throw new HttpError('RATE_LIMITED', 'Too many level requests. Please wait a few minutes.', { retryAfter: 300 });
+    const body = await readJson(request, 3_000_000);
+    const lot = body?.lot;
+    if (!lot || typeof lot !== 'object' || !lot.terrain || !lot.origin) throw new HttpError('BAD_REQUEST', 'The lot terrain and origin are needed.');
+    // The box drives requester-pays S3 reads: only a real NSW lot sized box (MGA zones 54 to 56, at most 3 km a side) is read.
+    const t = lot.terrain;
+    const fin = (v) => typeof v === 'number' && Number.isFinite(v);
+    const zone = Number(lot.zone) || (Number(lot.srid) >= 7854 && Number(lot.srid) <= 7856 ? Number(lot.srid) - 7800 : Number(lot.srid) >= 28354 && Number(lot.srid) <= 28356 ? Number(lot.srid) - 28300 : 0);
+    if (lot.state !== 'NSW' || !fin(lot.origin.e) || !fin(lot.origin.n) || !Number.isInteger(zone) || zone < 54 || zone > 56
+      || !Number.isInteger(t.cols) || !Number.isInteger(t.rows) || t.cols < 2 || t.rows < 2 || !fin(t.cellMm) || t.cellMm < 100 || !fin(t.x0) || !fin(t.y0)
+      || !Array.isArray(t.values) || t.values.length !== t.cols * t.rows) throw new HttpError('BAD_REQUEST', 'The lot terrain is not valid.');
+    const box = terrainBox(lot);
+    if (!box || box.maxE - box.minE > 3000 || box.maxN - box.minN > 3000 || box.minE < 100000 || box.maxE > 900000 || box.minN < 6000000 || box.maxN > 7000000) throw new HttpError('BAD_REQUEST', 'The lot area is too large or outside NSW.');
+    const probe = { site: { lot: structuredClone(lot) } };
+    const levels = await applyExportLevels(probe, { lidarSource: exportLidar, cache: exportLevelsCache, now });
+    const out = probe.site.lot;
+    console.log(JSON.stringify({ event: 'export_levels', via: 'browser', status: levels.status, reason: levels.reason || null, keys: exportLidar.enabled(), ms: levels.ms ?? null }));
+    return json({ status: levels.status, reason: levels.reason || null, keys: exportLidar.enabled(), ms: levels.ms ?? null, ...(levels.status === 'lidar-1m' ? { terrain: out.terrain, contours: out.contours, floorRL: out.floorRL ?? null } : {}), provenance: out.provenance?.elevation || null });
+  }
+
   async function enquiryJce(request) {
-    const body = await readJson(request, 10_000_000);
-    return json(await handleEnquiry({ body, request, store, config, fetchImpl: doFetch, now, clientIp, routeLead: leads ? (a) => leads.routePlansetLead(a) : null }));
+    let body;
+    try { body = await readJson(request, 10_000_000); } catch (e) { console.error(JSON.stringify({ event: 'enquiry_failed', code: e?.code || 'ERROR', status: e?.status || 400, message: e?.message, stage: 'body' })); throw e; }
+    const tag = { source: typeof body?.source === 'string' ? body.source.slice(0, 20) : '', need: typeof body?.need === 'string' ? body.need.slice(0, 20) : '', surface: /Surface: phone/.test(String(body?.notes || '')) ? 'phone' : 'desktop' };
+    try {
+      const out = await handleEnquiry({ body, request, store, config, fetchImpl: doFetch, now, clientIp, routeLead: leads ? (a) => leads.routePlansetLead(a) : null });
+      console.log(JSON.stringify({ event: 'enquiry_saved', reference: out.reference, emailed: out.emailed, duplicate: !!out.duplicate, ...tag }));
+      return json(out);
+    } catch (e) {
+      // The reason a lead was not taken (or was saved but not emailed) is always in the Worker log. No name or email is logged.
+      console.error(JSON.stringify({ event: 'enquiry_failed', code: e?.code || 'ERROR', status: e?.status || 500, message: e?.message, saved: !!e?.extra?.saved, reference: e?.extra?.reference || null, upstreamStatus: e?.extra?.upstreamStatus || null, ...tag }));
+      throw e;
+    }
   }
 
   // Router ----------------------------------------------------------------------------------------
@@ -751,7 +800,7 @@ export function createApp({ store, env = {}, fetchImpl, now = () => Date.now(), 
       if (res) return res;
     }
     const sub = /^\/site(\/[a-z]+(?:-[a-z]+)?)$/.exec(path);
-    if (sub) return site.handle(sub[1], request, url);
+    if (sub) return site.handle(sub[1], request, url, ctx);
     if (path.startsWith('/terms/')) {
       const res = await terms.route(request, url, path);
       if (res) return res;
@@ -777,6 +826,7 @@ export function createApp({ store, env = {}, fetchImpl, now = () => Date.now(), 
       if (!portal) throw new HttpError('PORTAL_NOT_CONFIGURED', 'The builder portal is not available on this server.');
       return portal.route(request, url, path);
     }
+    if (path === '/export-levels') return allow('POST'), exportLevelsRoute(request);
     const exp = /^\/export\/([a-z0-9]+)$/.exec(path);
     if (exp) return allow('POST'), exportFile(request, exp[1]);
     throw new HttpError('NOT_FOUND', 'No such endpoint.');

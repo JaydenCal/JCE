@@ -2,6 +2,7 @@
 // Pure function, Node compatible. The jsPDF class is passed in, so this module imports nothing from jsPDF.
 // See docs/SCOPE.md 8.1. At 1:100 a 10,000 mm wall measures 100 mm on the sheet.
 
+import { sessionLogo } from './brand-session.js';
 import * as G from '../../model/geometry.js';
 import {
   ascii, levelsSorted, levelTitle, wallShapes, doorGeometry, openingLines, stairGeometry, furnitureSize,
@@ -67,11 +68,7 @@ export function imageInfo(dataUrl) {
 function getLogo(options) {
   let url = options.logo;
   if (url === undefined) {
-    try {
-      url = typeof window !== 'undefined' ? window.__ps?.getLogo?.() : null;
-    } catch {
-      url = null;
-    }
+    url = sessionLogo();
   }
   const info = url ? imageInfo(url) : null;
   return info && info.w > 0 && info.h > 0 ? info : null;

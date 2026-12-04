@@ -201,7 +201,7 @@ export function createTopbar(el, store, { demo = false, onNew, onOpen, onSave, o
   let nameRo = null;
   try { window.addEventListener('resize', fitName); nameRo = new ResizeObserver(fitName); nameRo.observe(el); } catch { /* none */ }
   // Under 600 px the secondary buttons live in a "More" menu so the bar is one or two rows.
-  const more = createTopbarMore(el, { keep: [backBtn, nameInput, historyGroup, viewSeg], slot: premiumSlot, collapse: ['.ps-tut-q', roofBtn, siteBtn, statusSeg, fileGroup, levels], signature: () => `${nameInput.value}|${levels.children.length}|${roofBtn.hidden}|${statusSeg.hidden}` });
+  const more = createTopbarMore(el, { keep: [backBtn, nameInput, historyGroup, viewSeg], slot: premiumSlot, collapse: ['.ps-tut-q', roofBtn, statusSeg, fileGroup, levels, siteBtn], signature: () => `${nameInput.value}|${levels.children.length}|${roofBtn.hidden}|${statusSeg.hidden}` });
   // Late arrivals (the premium buttons, Save design, the help button) and level changes can fill the row: look again when children change.
   try { lateMo = new MutationObserver(() => { if (applyingFit) return; fitName(); }); lateMo.observe(el, { childList: true }); lateMo.observe(premiumSlot, { childList: true, subtree: true }); lateMo.observe(levels, { childList: true }); } catch { /* none */ }
   fitName();

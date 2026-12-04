@@ -1,5 +1,6 @@
 // Small helpers for the premium UI: DOM builder, safe storage, analytics hook, formatting.
-// No dependencies, and nothing here imports the exporters.
+// No dependencies, and nothing here imports the exporters (download-again.js is a tiny DOM helper, not an exporter).
+import { startDownload } from './download-again.js';
 
 export function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -87,15 +88,7 @@ export function humanise(id) {
 export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
 export function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.rel = 'noopener';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return startDownload(blob, filename); // synchronous: a click after an await can lose the browser's permission to download
 }
 
 /** Blob to a data URL. Resolves null when the blob is missing or cannot be read. */

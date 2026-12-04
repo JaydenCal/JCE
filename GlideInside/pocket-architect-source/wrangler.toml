@@ -26,7 +26,7 @@ PRICE_OUT_PER_MTOK_USD = "0.50"
 AI_MAX_OUTPUT_TOKENS = "1500"
 AI_MAX_CONTEXT_TOKENS = "40000"
 CREDIT_USD = "0.001"
-PLAN_PACK_CREDITS = "1000"
+PLAN_PACK_CREDITS = "500"
 WARN_THRESHOLDS = "0.5,0.8,0.95"
 LARGE_REQUEST_CREDITS = "10"
 AI_RATE_PER_MIN = "6"
@@ -53,28 +53,16 @@ ENQUIRY_FROM = "Glide Inside <plans@glideinside.com.au>"   # must be on a domain
 
 # Builder portal (docs/PORTAL_API.md). Off until launch. Secrets (wrangler secret put): ADMIN_TOKEN, STRIPE_SECRET_KEY (test key only).
 PORTAL_ENABLED = "1"                                       # builder portal ON from 11/11/2026 (free 14 day trial). "0" closes logins again; trial requests and the admin routes stay open.
-SELLER_NAME = "Glide Inside"  # seller on tax invoices
-SELLER_ABN = "11 549 431 925"
+SELLER_NAME = "JCE Infrastructure Pty Ltd trading as Glide Inside"  # seller on tax invoices
+SELLER_ABN = "29 699 165 663"
 ORG_MONTHLY_CREDITS = "300"                                # AI credits per login per month
+TOPUP_CREDITS = "300"
+TOPUP_AMOUNT_CENTS = "1000"                                # A$10 incl. GST
 # Free trial (docs/PORTAL_API.md 14). The owner is emailed about a new request at his OWN address; the builder is never emailed.
 TRIAL_NOTIFY = "1"                                         # "0" switches the owner email off
 TRIAL_NOTIFY_TO = "hello@glideinside.com.au"               # owner address. Empty = no email. Also needs the RESEND_API_KEY secret.
 # STRIPE_GST_TAX_RATE_ID = ""                              # optional: an existing inclusive 10% GST tax rate; otherwise one is created
 # STRIPE_LIVE_BILLING_APPROVED stays unset: live Stripe keys are refused without the owner's written go-ahead.
-
-# BUILDER BILLING (owner decision 18/11/2026), documentation and OPTIONAL settings. Comments only: nothing below is enabled until the owner creates the
-# Stripe prices himself and sets these in the Worker environment (they are Stripe price ids, not secrets, but are set with `wrangler secret put` or the dashboard).
-#   Pay per job (the default): A$20 incl. GST for every NEW project a builder staff login starts. The portal shows the price and what it covers and asks for a
-#   confirm; the project is only created after the charge to the saved card succeeds. A trial is free (the confirm says the cost after the trial), an internal
-#   test account is never charged. Client logins are NOT charged any more. Commercial (Solo A$50/month, AI top-up) is unchanged.
-# BUILDER_JOB_PRICE_ID     = ""   # one off Stripe price, exactly A$20 AUD incl. GST. Unset = jobs are recorded but not charged (the admin page says so).
-# Capped monthly plans, each a recurring Stripe price. Unset = that plan shows "Coming soon" and cannot be bought:
-# BUILDER_STARTER_PRICE_ID = ""   # Builder Starter A$119/month, 10 jobs included (cheaper than pay per job from 6 jobs)
-# BUILDER_PRO_PRICE_ID     = ""   # Builder Pro     A$219/month, 20 jobs included (cheaper than pay per job from 11 jobs)
-# BUILDER_TEAMS_PRICE_ID   = ""   # Builder Teams   A$419/month, 40 jobs included (cheaper than Pro from 31 jobs)
-#   Jobs over a plan's allowance are A$20 each. The allowance resets each Sydney calendar month and unused jobs do not roll over.
-#   Live Stripe keys are still refused unless STRIPE_LIVE_BILLING_APPROVED is set (see below). See GlideInside/JOB-BILLING.md.
-#   Commercial Solo  A$50/month (live)  |  Commercial Pro A$149/month, 3 users, 600 AI messages  |  Commercial Team A$349/month, 10 users, 2000 AI messages
 
 # Month end invoices: 06:00 on the 1st, Sydney time (19:00 UTC in AEDT, 20:00 UTC in AEST). The handler checks the Sydney clock.
 # OFF while PORTAL_ENABLED is "0": a cron with nothing to bill only adds noise. When the portal launches, set PORTAL_ENABLED to "1"

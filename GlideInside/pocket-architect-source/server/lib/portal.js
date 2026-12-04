@@ -252,16 +252,21 @@ export function createPortal({ store, pstore, config, fetchImpl, env = {}, now =
   }
 
   async function signOut(r) {
-    const { token, fromTab } = sessionToken(r.request);
+    const { token } = sessionToken(r.request);
     const cookieToken = cookies(r.request)[COOKIE];
-    if (token && token.length <= 100) {
-      const idHash = await sha256Hex(token);
+    // End the session the request names AND the shared cookie session of this browser, even when they differ (a tab key plus the cookie
+    // that started it). Leaving the cookie session alive meant a signed out browser was still treated as the builder on the next load.
+    const ended = new Set();
+    for (const t of [token, cookieToken]) {
+      if (!t || t.length > 100) continue;
+      const idHash = await sha256Hex(t);
       const session = await pstore.getSession(idHash);
+      if (!session) continue;
+      if (ended.size && !ended.has(session.userId)) continue; // the cookie holds a DIFFERENT login (another builder signed in later): that login is not ours to end
       await pstore.deleteSession(idHash);
-      if (session) await pstore.bumpSessionEpoch(session.userId); // AI bearer tokens issued to this login stop working
+      if (!ended.has(session.userId)) { ended.add(session.userId); await pstore.bumpSessionEpoch(session.userId); } // AI bearer tokens issued to this login stop working
     }
-    // Signing out in a tab that has its own key ends only that tab's session. The shared cookie is cleared only when it is the same session.
-    if (!fromTab || !cookieToken || cookieToken === token) r.setCookie = sessionCookie('', 0);
+    r.setCookie = sessionCookie('', 0); // always cleared, with the same Path, HttpOnly, Secure and SameSite as it was set with
     return json({ ok: true });
   }
 

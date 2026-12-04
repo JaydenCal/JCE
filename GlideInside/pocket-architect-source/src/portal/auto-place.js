@@ -7,9 +7,13 @@
 //   r = { pose: { x, y, rotation, mirrored }, facing: true|false, fits: true|false|null, reason }
 
 import * as G from '../model/geometry.js';
-import { lotOf, envelopeOf, footprint, worstEncroachment, requiredFor, classifyEdges } from '../model/placement.js';
+import { lotOf, envelopeOf, footprint, worstEncroachment, requiredFor, classifyEdges, primaryFront } from '../model/placement.js';
 import { faceGarageAngle, buildingHull, garageDoor, inwardNormalOf } from '../site/lotplan.js';
 import { placeHouse, houseBounds } from './place-house.js';
+import { existingHitBy, existingBuildingsOf } from '../site/existing-buildings.js';
+
+/** Clear space (mm) kept around an existing building when a new one is placed. */
+export const EXISTING_CLEAR_MM = 1500;
 
 /** Distance (mm) the front wall sits behind the front setback line, so the house is not hard on it. */
 export const FRONT_EASE_MM = 500;
@@ -42,13 +46,14 @@ export function autoPose(project, house) {
   const b = houseBounds(house);
   const centre = lot.boundary.length ? G.polygonCentroid(lot.boundary) : { x: 0, y: 0 };
   const edges = classifyEdges(lot);
-  const front = edges.find((e) => e.kind === 'front');
+  const front = primaryFront(edges);
   if (!front) return { pose: null, facing: false, fits: null, reason: 'no_frontage' };
   const hasGarage = !!garageDoor(placed(project, house, { x: 0, y: 0, rotation: 0 }));
   const env = envelopeOf(lot);
   const envPoly = env.polygon && env.polygon.length >= 3 ? env.polygon : null;
   const frontReq = requiredFor('front', lot.setbacks);
   const tried = [];
+  const hitsExisting = (pts) => existingHitBy(project, pts, EXISTING_CLEAR_MM).length > 0;
   for (const mirrored of [false, true]) {
     const base = { x: 0, y: 0, rotation: 0, mirrored };
     const at0 = placed(project, house, base);
@@ -84,11 +89,12 @@ export function autoPose(project, house) {
         // Solids matter for an L shaped envelope; the hull is the safe measure here.
         fitsEnv = worstEncroachment(moved, [], envPoly) <= 5;
       }
+      if (hitsExisting(moved)) fitsEnv = false; // never on top of the existing dwelling
       if (fitsEnv === true) { pick = { pose, fits: true }; break; }
       // Nothing fits (yet): keep the house inside the lot boundary where possible, then as far inside the setbacks as it can be.
       const overBoundary = lot.boundary.length >= 3 ? worstEncroachment(moved, [], lot.boundary) : 0;
       const overEnv = envPoly ? worstEncroachment(moved, [], envPoly) : 0;
-      const score = Math.max(0, overBoundary) * 100 + Math.max(0, overEnv);
+      const score = Math.max(0, overBoundary) * 100 + Math.max(0, overEnv) + (hitsExisting(moved) ? 1e7 : 0);
       if (score < bestScore) { bestScore = score; pick = { pose, fits: envPoly ? false : null }; }
     }
     void acrossNow;
@@ -101,6 +107,12 @@ export function autoPose(project, house) {
   // Never leave the house across the lot boundary: when the garage to the street pose runs over it (no setbacks to judge by, or a tight lot),
   // search every turn and position for one inside the boundary. With no setback envelope the result is "fit not checked" (null), not a pass.
   const boundaryPoly = lot.boundary.length >= 3 ? lot.boundary : null;
+  // The pose sits on an existing building (the sideways steps found no clear spot): search every turn and position for one clear of it.
+  if (existingBuildingsOf(project).length && existingHitBy(project, buildingHull(placed(project, house, best.pose)), EXISTING_CLEAR_MM).length) {
+    const clear = searchFit(project, house, lot, envPoly || boundaryPoly, front, frontReq, hasGarage);
+    if (clear) return { pose: clear.pose, facing: clear.facing, fits: envPoly ? true : null, reason: '', size: { widthMm: b.width, depthMm: b.depth } };
+    return { pose: best.pose, facing: best.facing, fits: false, reason: 'overlaps_existing', size: { widthMm: b.width, depthMm: b.depth } };
+  }
   const overBoundaryAt = (pose) => {
     if (!boundaryPoly) return 0;
     const hull = buildingHull(placed(project, house, pose));
@@ -153,6 +165,7 @@ export function searchFit(project, house, lot, envPoly, front, frontReq, hasGara
         for (let x = eb.minX - hb.minX; x <= eb.maxX - hb.maxX + 1; x += SEARCH_STEP_MM) {
           const moved = hull.map((p) => ({ x: p.x + x, y: p.y + y }));
           if (worstEncroachment(moved, [], envPoly) > 5) continue;
+          if (existingHitBy(project, moved, EXISTING_CLEAR_MM).length) continue; // clear of the existing dwelling
           const hc = G.polygonCentroid(moved);
           const depth = G.dot(G.sub(hc, front.a), n);
           const across = Math.abs(G.dot(G.sub(hc, mid), u));

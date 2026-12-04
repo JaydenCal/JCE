@@ -33,7 +33,7 @@ const polyPath = (doc, pts, style) => { doc.lines(pts.slice(1).map((p, i) => [p.
  * Locality scale for the cover. The plan is zoomed out so the site can be placed in its surroundings: the largest of 1:2000, 1:2500 and
  * 1:5000 that still draws the lot at least 10 mm long and fits the frame. Lots too big for those fall back to the smaller list below.
  */
-export function localityScale(lot) {
+function baseScale(lot) {
   if (!lot) return null;
   const bb = G.bbox(lot.boundary);
   const w = LOC.x1 - LOC.x0 - 6;
@@ -49,10 +49,26 @@ export function localityScale(lot) {
   return SC.find((n) => fits(n) && big / n >= 10 && n >= 2000) || SC.find(fits) || 50000;
 }
 
+/** The printed locality scale; with the aerial given, the scale the picture-filled viewport uses. */
+export function localityScale(lot, aerial = null) { return aerial && lot ? localityView(lot, aerial).scale : baseScale(lot); }
+
 /** The ground the locality plan shows: { scale, c (lot centroid), view: plan mm rectangle } with the lot at the frame centre. */
-export function localityView(lot) {
-  const scale = localityScale(lot);
+export function localityView(lot, aerial = null) {
+  let scale = baseScale(lot);
   const c = G.polygonCentroid(lot.boundary);
+  const e = aerial?.extent;
+  // The viewport is always filled by the picture (owner rule 01/12/2026): when the aerial is smaller than the window the scale tightens until it covers
+  // it, and the window slides inside the picture, keeping the lot in view.
+  if (e && [e.x0, e.y0, e.x1, e.y1].every(Number.isFinite)) {
+    const fw = LOC.x1 - LOC.x0;
+    const fh = LOC.y1 - LOC.y0;
+    const maxScale = Math.min((e.x1 - e.x0) / fw, (e.y1 - e.y0) / fh);
+    if (scale > maxScale) scale = Math.max(1, Math.floor(maxScale * 0.999));
+    const hw0 = (fw / 2) * scale;
+    const hh0 = (fh / 2) * scale;
+    c.x = Math.min(Math.max(c.x, e.x0 + hw0), e.x1 - hw0);
+    c.y = Math.min(Math.max(c.y, e.y0 + hh0), e.y1 - hh0);
+  }
   const hw = ((LOC.x1 - LOC.x0) / 2) * scale;
   const hh = ((LOC.y1 - LOC.y0) / 2) * scale;
   return { scale, c, view: { x0: c.x - hw, y0: c.y - hh, x1: c.x + hw, y1: c.y + hh } };
@@ -83,10 +99,10 @@ function locality(doc, lot, project, loc = {}) {
     doc.text('No lot is attached to this concept, so no locality plan is shown.', (LOC.x0 + LOC.x1) / 2, (LOC.y0 + LOC.y1) / 2, { align: 'center' });
     return null;
   }
-  const { scale, c } = localityView(lot);
+  const aerial = loc.aerial || null;
+  const { scale, c } = localityView(lot, aerial);
   const neighbours = loc.neighbours || lot.neighbours || [];
   const roads = loc.roads || lot.roads || [];
-  const aerial = loc.aerial || null;
   const mx = (LOC.x0 + LOC.x1) / 2;
   const my = (LOC.y0 + LOC.y1) / 2;
   const T = (p) => ({ x: mx + (p.x - c.x) / scale, y: my + (p.y - c.y) / scale });
@@ -128,9 +144,19 @@ function locality(doc, lot, project, loc = {}) {
     }
   };
   // Surrounding parcels across the whole view.
-  doc.setLineWidth(0.18);
-  doc.setDrawColor(...(aerial ? [70, 74, 84] : GREY));
-  for (const n of neighbours) if (n.ring?.length >= 3) clipPoly(n.ring.map(T));
+  // Over an aerial each boundary is a white line on a dark halo, so it reads on both light and dark ground.
+  if (aerial) {
+    doc.setLineWidth(0.5);
+    doc.setDrawColor(24, 28, 34);
+    for (const n of neighbours) if (n.ring?.length >= 3) clipPoly(n.ring.map(T));
+    doc.setLineWidth(0.2);
+    doc.setDrawColor(255, 255, 255);
+    for (const n of neighbours) if (n.ring?.length >= 3) clipPoly(n.ring.map(T));
+  } else {
+    doc.setLineWidth(0.18);
+    doc.setDrawColor(...GREY);
+    for (const n of neighbours) if (n.ring?.length >= 3) clipPoly(n.ring.map(T));
+  }
   // Road lines, then their names along the longest visible stretch.
   const roadPts = (r) => { const pts = []; for (let i = 0; i + 1 < (r.pts || []).length; i += 2) pts.push(T({ x: r.pts[i], y: r.pts[i + 1] })); return pts; };
   for (const r of roads) {
@@ -221,13 +247,26 @@ function locality(doc, lot, project, loc = {}) {
     doc.setFontSize(5.5);
     let txt = `LOT ${n.lotNumber}`;
     if (doc.getTextWidth(txt) > pb.w - 1.5) txt = String(n.lotNumber);
-    const tw = doc.getTextWidth(txt);
-    if (tw > pb.w - 1 || pb.h < 3) continue;
+    const dp = n.planLabel && aerial ? String(n.planLabel).replace(/[^\x20-\x7e]/g, '').slice(0, 14) : '';
+    const tw0 = doc.getTextWidth(txt);
+    const tw = Math.max(tw0, dp ? doc.getTextWidth(dp) : 0);
+    const twoLines = !!dp && tw <= pb.w - 1 && pb.h >= 7;
+    const th = twoLines ? 5.4 : 3;
+    if (tw0 > pb.w - 1 || pb.h < 3) continue;
     if (cc.x - tw / 2 < R.x0 + 1 || cc.x + tw / 2 > R.x1 - 1 || cc.y < R.y0 + 3 || cc.y > R.y1 - 5) continue;
-    const box = { x0: cc.x - tw / 2, x1: cc.x + tw / 2, y0: cc.y - 2.2, y1: cc.y + 0.8 };
+    const box = { x0: cc.x - (twoLines ? tw : tw0) / 2, x1: cc.x + (twoLines ? tw : tw0) / 2, y0: cc.y - 2.2, y1: cc.y - 2.2 + th };
     if (hits({ x0: box.x0 - 0.5, x1: box.x1 + 0.5, y0: box.y0, y1: box.y1 }, taken) || hits(box, blocked)) continue;
     taken.push(box);
-    haloText(doc, txt, cc.x, cc.y, { size: 5.5, colour: aerial ? [50, 54, 62] : GREY, align: 'center', halo: aerial ? 0.7 : 0 });
+    if (aerial) {
+      // Black text on a white backing so it reads on the picture.
+      doc.setFillColor(255, 255, 255);
+      doc.rect(box.x0 - 0.6, box.y0 - 0.2, box.x1 - box.x0 + 1.2, th + 0.4, 'F');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(txt, cc.x, cc.y, { align: 'center' });
+      if (twoLines) doc.text(dp, cc.x, cc.y + 2.6, { align: 'center' });
+    } else haloText(doc, txt, cc.x, cc.y, { size: 5.5, colour: GREY, align: 'center', halo: 0 });
   }
   // The subject lot: red boundary (no solid fill over the picture), the house in its fill.
   doc.setDrawColor(...(aerial ? RED : PEN.ink));
@@ -265,12 +304,19 @@ function locality(doc, lot, project, loc = {}) {
   doc.text(`${bar / 2}`, bx + barMm / 2, by - 2, { align: 'center' });
   doc.text(`${bar} m`, bx + barMm, by - 2, { align: 'center' });
   // scale text, attribution and the no-aerial note, on a white strip so they never sit on the picture
-  doc.setFillColor(255, 255, 255);
-  doc.rect(R.x0, LOC.y1 - 5.4, R.x1 - R.x0, 4.9, 'F');
-  doc.setFontSize(6.5);
-  doc.setTextColor(...GREY);
-  doc.text(`Scale 1:${scale} @ A3. Cadastre (DCDB) context only, not a survey.`, LOC.x0 + 2, LOC.y1 - 2);
+  const scaleTxt = `Scale 1:${scale} @ A3. Cadastre (DCDB) context only, not a survey.`;
   const attr = localityAttribution(lot, aerial);
+  doc.setFillColor(255, 255, 255);
+  if (aerial) {
+    // Small white plates under the text only: the picture runs edge to edge in the viewport.
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.rect(LOC.x0 + 0.5, LOC.y1 - 5.4, doc.getTextWidth(scaleTxt) + 3, 4.9, 'F');
+    if (attr) { doc.setFontSize(5.5); const aw = doc.getTextWidth(attr) + 3; doc.rect(LOC.x1 - 0.5 - aw, LOC.y1 - 5.4, aw, 4.9, 'F'); }
+  } else doc.rect(R.x0, LOC.y1 - 5.4, R.x1 - R.x0, 4.9, 'F');
+  doc.setFontSize(6.5);
+  doc.setTextColor(...(aerial ? PEN.ink : GREY));
+  doc.text(scaleTxt, LOC.x0 + 2, LOC.y1 - 2);
   if (attr) {
     doc.setFontSize(5.5);
     doc.setTextColor(...(aerial ? PEN.ink : GREY));
@@ -408,7 +454,7 @@ export function drawCover(doc, ctx) {
     'Boundaries are from the cadastre (DCDB) and are not a survey. Dimensions and areas must be confirmed by a registered surveyor.',
     'Setbacks and planning controls shown are indicative. They must be checked with the council and a suitably qualified person.',
     'Room areas are measured to internal wall faces. Roofed outdoor rooms are counted as alfresco.',
-    'Driveway and crossover widths are typical values and not the council standard for the street.',
+    ...(project?.site?.drivewayOff === true ? [] : ['Driveway and crossover widths are typical values and not the council standard for the street.']),
     `${ENTITY}, ${ABN}, ${EMAIL}.`,
   ], ctx.lot, { aerialShown: !!ctx.locality?.aerial, aerial: ctx.locality?.aerial });
   // The plan set terms note (src/legal) closes the general notes, with the version and the acceptance date.

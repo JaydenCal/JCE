@@ -13,9 +13,32 @@ export const EXPORT_TYPES = {
   html: { mime: 'text/html; charset=utf-8', label: 'Interactive HTML (plan + 3D)' },
 };
 
-export const exportFilename = (type, project) => {
+/** The street address of the lot for a file name: "27 Thorold Way, Junction Hill NSW 2460" -> "27 Thorold Way". '' when there is none. */
+export function streetAddressOf(project) {
+  const raw = String(project?.titleBlock?.address || project?.site?.lot?.address || '').trim();
+  return raw.split(',')[0].trim();
+}
+
+/** DD-MM-YYYY in Sydney time (the server runs in UTC, so the local day is worked out here). */
+export function fileDate(date = new Date()) {
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', day: '2-digit', month: '2-digit', year: 'numeric' }).formatToParts(date).map((q) => [q.type, q.value]));
+    return `${parts.day}-${parts.month}-${parts.year}`;
+  } catch {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${p(date.getDate())}-${p(date.getMonth() + 1)}-${date.getFullYear()}`;
+  }
+}
+
+/**
+ * PDF plans are named <design>-<street address>-<DD-MM-YYYY>-plans.pdf (e.g. fischer-27-thorold-way-30-11-2026-plans.pdf), lower case letters,
+ * digits and hyphens only. A design with no lot address drops that part. The other formats keep <design>.<ext>.
+ */
+export const exportFilename = (type, project, date = new Date()) => {
   const slug = slugify(project?.name);
-  return { pdf: project?.mode === 'commercial' ? `${slug}-commercial-plan-set.pdf` : `${slug}-plans.pdf`, dxf: `${slug}.dxf`, glb: `${slug}.glb`, obj: `${slug}-obj.zip`, html: `${slug}.html` }[type];
+  const addr = slugify(streetAddressOf(project), '');
+  const stem = [slug, addr, fileDate(date)].filter(Boolean).join('-');
+  return { pdf: project?.mode === 'commercial' ? `${stem}-commercial-plan-set.pdf` : `${stem}-plans.pdf`, dxf: `${slug}.dxf`, glb: `${slug}.glb`, obj: `${slug}-obj.zip`, html: `${slug}.html` }[type];
 };
 
 // Base64 without Buffer, so this also runs on edge runtimes.
@@ -78,7 +101,7 @@ export async function buildExport(type, project, options = {}) {
   } else if (type === 'pdf') {
     const baseJsPDF = options.jsPDF || (await options.loadJsPDF?.());
     const jsPDF = trial && typeof baseJsPDF === 'function' ? trialJsPDF(baseJsPDF, options.watermarkTitle || undefined, options.watermarkTitle || undefined) : options.internalTest === true && typeof baseJsPDF === 'function' ? internalJsPDF(baseJsPDF) : baseJsPDF;
-    bytes = await buildPdfBytes(project, { jsPDF, image: options.image || null, config, catalogue, scale: options.scale || null, style: options.style, builder: options.builder, aerial: options.aerial || null, views3d: options.views3d, terms: options.terms || null });
+    bytes = await buildPdfBytes(project, { jsPDF, image: options.image || null, config, catalogue, scale: options.scale || null, style: options.style, builder: options.builder, aerial: options.aerial || null, views3d: options.views3d, terms: options.terms || null, onSheet: options.onSheet, onStage: options.onStage, ...(options.rasterUnderlays === false ? { rasterUnderlays: false } : {}) });
   } else if (type === 'html') {
     const { toHTML } = await import('./html.js');
     let model = { glb: '', glbEncoding: '' };
@@ -103,5 +126,5 @@ export async function buildExport(type, project, options = {}) {
       { name: `${slug}.mtl`, data: mtl },
     ]);
   }
-  return { bytes, mime: EXPORT_TYPES[type].mime, filename: exportFilename(type, project) };
+  return { bytes, mime: EXPORT_TYPES[type].mime, filename: exportFilename(type, project, options.date instanceof Date ? options.date : new Date()) };
 }

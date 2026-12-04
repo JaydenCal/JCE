@@ -90,6 +90,7 @@ const hintStore = () => { try { return globalThis.localStorage || null; } catch 
 export const hasSessionHint = () => { if (getTabKey()) return true;  const ls = hintStore(); if (!ls) return true; try { return ls.getItem(SESSION_HINT_KEY) === '1'; } catch { return true; } }; // storage blocked: cannot tell, so ask the server
 export const setSessionHint = (on) => { const ls = hintStore(); if (!ls) return; try { if (on) ls.setItem(SESSION_HINT_KEY, '1'); else ls.removeItem(SESSION_HINT_KEY); } catch { /* storage blocked */ } };
 import { tabHeaders, keepTabKey, getTabKey, clearTabKey } from './tab-session.js';
+import { clearBuilderState, announceSignOut, onRemoteSignOut } from './session-clear.js';
 const SIGNS_IN = new Set(['signIn', 'changePassword', 'completePasswordReset']);
 
 /** Real HTTP implementation of the same calls. `me` resolves null on 401. `archiveHouse(id, archived)` sends { archived }. */
@@ -111,6 +112,12 @@ export function createHttpApi({ base = CONFIG.apiBase, fetchImpl = null } = {}) 
     else if (method === 'GET') query = rest[0] && typeof rest[0] === 'object' ? `?${new URLSearchParams(Object.entries(rest[0]).filter(([, v]) => v != null && v !== false))}` : '';
     else body = rest[0] ?? {};
     let res;
+    if (name === 'signOut') { // sign out is finished locally even when the server cannot be reached (the cookie is then cleared by the next call)
+      const pending = doFetch(`${root}${path}`, { method, headers: { accept: 'application/json', 'x-gi-request': '1', ...tabHeaders(), 'content-type': 'application/json' }, body: '{}', credentials: 'same-origin', cache: 'no-store', keepalive: true }).catch(() => null);
+      const r0 = await pending;
+      clearTabKey(); setSessionHint(false); clearBuilderState(); if (!args.__remote) announceSignOut();
+      return r0 && r0.ok ? (await r0.json().catch(() => ({ ok: true }))) : { ok: !!r0?.ok };
+    }
     try {
       res = await doFetch(`${root}${path}${query}`, { method, headers: { accept: 'application/json', 'x-gi-request': '1', ...tabHeaders(), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', cache: 'no-store' });
     } catch {
@@ -119,7 +126,7 @@ export function createHttpApi({ base = CONFIG.apiBase, fetchImpl = null } = {}) 
     const data = await res.json().catch(() => null);
     if (SIGNS_IN.has(name)) keepTabKey(res); // this tab now holds its own session key
     if (!res.ok) {
-      if (name === 'me' && res.status === 401) { clearTabKey(); setSessionHint(false); return null; }
+      if (name === 'me' && res.status === 401) { clearTabKey(); setSessionHint(false); clearBuilderState(); return null; }
       const e = data?.error && typeof data.error === 'object' ? data.error : data || {};
       throw new ApiError(e.code || 'ERROR', e.message || 'Something went wrong.', { status: res.status, details: e });
     }
@@ -130,7 +137,17 @@ export function createHttpApi({ base = CONFIG.apiBase, fetchImpl = null } = {}) 
     else if (name === 'signOut') { clearTabKey(); setSessionHint(false); }
     return data;
   }
-  return Object.fromEntries(CALLS.map((n) => [n, (...args) => call(n, args)]));
+  const api = Object.fromEntries(CALLS.map((n) => [n, (...args) => call(n, args)]));
+  // Another tab signed out: end this tab's own session on the server too (it holds its own key), clear its state and show the public app.
+  if (!fetchImpl) {
+    onRemoteSignOut(async () => {
+      const had = !!getTabKey() || hasSessionHint();
+      const a = []; a.__remote = true;
+      try { await call('signOut', a); } catch { /* already out */ }
+      if (had) { try { globalThis.location?.reload?.(); } catch { /* not a page */ } }
+    });
+  }
+  return api;
 }
 
 let shared = null;

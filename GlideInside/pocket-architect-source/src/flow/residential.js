@@ -5,7 +5,7 @@ import { confirmBreach } from './breach.js';
 import { h } from '../ui/dom.js';
 import * as G from '../model/geometry.js';
 import { lotOf, translateHouse, rotateHouse, houseCentre } from '../model/placement.js';
-import { buildingHull, clearances, deriveDriveway, garageDoor, setStoredDriveway, storedDriveway } from '../site/lotplan.js';
+import { buildingHull, clearances, deriveDriveway, deriveDriveways, drivewaysOff, setDrivewaysOff, garageDoor, setStoredDriveway, storedDriveway } from '../site/lotplan.js';
 import { getWays, removeWay } from '../site/pavedways.js';
 import { projectToSvg, svgDataUri } from '../portal/thumbnail.js';
 import { mountLotStep, zoneText } from './lot-step.js';
@@ -13,7 +13,7 @@ import { lotMapSvg, mapBox, aerialOf } from './lot-map.js';
 import { writeFlow, flowOf } from './state.js';
 import { gradingLinesOf } from './grading-lines-lazy.js';
 import { loadHomes, filterRows, placeBest, nudgeHouse, turnHouse, mirrorHouse, previewCopy, placementStatus, checkSummary, INDICATIVE } from './res-logic.js';
-import { mount3dPreview } from './preview3d.js';
+import { mount3dPreview, within } from './preview3d.js';
 import { mountBuilderFinder } from './builder-finder.js';
 import { ensureFlowAerial, NO_AERIAL } from './flow-aerial.js';
 import { createFitCard } from '../ui/fit-card.js';
@@ -85,8 +85,8 @@ function mountHomeStep(ctx, { getHomes, want = {} }) {
       thumb ? h('img', { src: thumb, alt: `Plan of ${r.name}`, loading: 'lazy' }) : null,
       h('div', { class: 'gf-home-b' },
         h('strong', null, r.name),
-        h('div', { class: 'gf-home-s' }, `${r.size}, ${s.floorAreaM2} m2 living`),
-        h('div', { class: 'gf-home-s' }, `${s.bedrooms} bed, ${s.bathrooms} bath${s.garage ? `, ${s.garage} car` : ''}, ${s.storeys === 1 ? 'single storey' : `${s.storeys} storeys`}`),
+        h('div', { class: 'gf-home-s' }, `${r.size}, ${s.floorAreaM2} m2 ${s.shed ? 'floor area' : 'living'}`),
+        h('div', { class: 'gf-home-s' }, (s.shed ? `${s.doors} ${s.doors === 1 ? 'door' : 'doors'}, ${s.storeys === 1 ? 'single storey' : `${s.storeys} storeys`}` : `${s.bedrooms} bed, ${s.bathrooms} bath${s.garage ? `, ${s.garage} car` : ''}, ${s.storeys === 1 ? 'single storey' : `${s.storeys} storeys`}`)),
         h('div', null, h('span', { class: chipCls }, r.fitText), r.fitReason && r.fitStatus !== 'fits' ? h('span', { class: 'gf-home-s', style: { marginLeft: '8px' } }, r.fitReason) : null)));
   }
 
@@ -199,6 +199,7 @@ function mountPlaceStep(ctx, { getHomes, want = {} }) {
       mk('Best fit', () => bestFit(), 'flow-bestfit', 'gf-btn--primary'),
       h('div', { style: { height: '8px' } }),
       h('div', { class: 'gf-note', style: { fontWeight: '600' } }, 'Driveway'),
+      h('label', { class: 'gf-note', style: { display: 'flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }, title: 'Off: no driveway or crossover on the plan, in 3D, on the plan sets or in the cost.' }, h('input', { type: 'checkbox', role: 'switch', checked: !drivewaysOff(store.project), 'aria-label': 'Driveway', dataset: { ps: 'flow-drive-switch' }, onchange: (e) => { touched = true; const on = e.target.checked; store.apply(on ? 'Driveway on' : 'Driveway off', (pr) => { setDrivewaysOff(pr, !on); }); } }), 'Driveway on'),
       h('div', { class: 'gf-row', style: { gap: '6px', justifyContent: 'center', flexWrap: 'wrap' } },
         mk('Add bend', () => addBend(), 'flow-drive-bend'), mk('Reset driveway', () => resetDriveway(), 'flow-drive-reset'),
         h('label', { class: 'gf-note' }, 'Width ', h('select', { dataset: { ps: 'flow-drive-width' }, onchange: (e) => setDriveWidth(Number(e.target.value)) }, ...[3000, 3500, 4000, 5000, 6000].map((w) => h('option', { value: String(w) }, `${(w / 1000).toFixed(1)} m`))))),
@@ -317,7 +318,8 @@ function mountPlaceStep(ctx, { getHomes, want = {} }) {
     // The side the house breaches, picked out on the boundary.
     for (const sd of sides) svg.append(line(sd.a, sd.b, { stroke: '#e0321c', 'stroke-width': Math.round(7 * px), 'stroke-linecap': 'round', class: 'gf-breach', 'data-ps': 'flow-breach-side' }));
     const dw = (() => { try { return deriveDriveway(project); } catch { return null; } })();
-    if (dw?.ok) svg.append(poly(dw.polygon, { fill: '#9a9da3', stroke: '#6b6f76', 'stroke-width': Math.round(1.5 * px), opacity: '0.95' }));
+    const allDw = (() => { try { return deriveDriveways(project); } catch { return dw?.ok ? [dw] : []; } })(); // one per garage door facing the street
+    for (const d of allDw.length ? allDw : dw?.ok ? [dw] : []) if (d?.ok) svg.append(poly(d.polygon, { fill: '#9a9da3', stroke: '#6b6f76', 'stroke-width': Math.round(1.5 * px), opacity: '0.95' }));
     if (dw?.ok && !dw.manual) { // a driveway drawn in the editor has its own handles there
       const knob = (pt, kind, idx, fill) => {
         const c = document.createElementNS(NS, 'circle');
@@ -668,7 +670,7 @@ function mountCheckStep(ctx, { catalogue, getHomes, want = {} }) {
           li('Site coverage', `${Math.round(s.coverageM2)} m2${s.coveragePct != null ? `, ${Math.round(s.coveragePct)} percent` : ''}`),
           s.openSpaceM2 != null ? li('Open space', `${Math.round(s.openSpaceM2)} m2${s.openSpacePct != null ? `, ${Math.round(s.openSpacePct)} percent` : ''}`) : null,
           li('Garage', s.garage.has ? (s.garage.facesStreet ? 'Faces the street' : 'Not to the street') : 'No garage'),
-          li('Driveway', s.driveway.state === 'ok' ? `${s.driveway.lengthM.toFixed(1)} m to the street` : s.driveway.state === 'none' ? 'None' : 'Not linked')),
+          li('Driveway', s.driveway.state === 'ok' ? `${s.driveway.lengthM.toFixed(1)} m to the street` : s.driveway.state === 'none' || s.driveway.state === 'off' ? 'None' : 'Not linked')),
         h('ul', { class: 'gf-lines', dataset: { ps: 'flow-lines' } }, ...[...s.lines, ...gradingLinesOf(store.project, paint)].map((t) => h('li', null, t))),
         h('p', { class: 'gf-note' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); ctx.go(3); } }, 'Back to placement'), ' to move or turn the home.'));
       if (showing === 'plan') planEl.innerHTML = planWithHouseSvg(store.project, { aerial: planAerial });
@@ -683,7 +685,7 @@ function mountCheckStep(ctx, { catalogue, getHomes, want = {} }) {
         stat(`${Math.round(s.coverageM2)} m2`, `Site coverage${s.coveragePct != null ? `, ${Math.round(s.coveragePct)} percent` : ''}`),
         s.openSpaceM2 != null ? stat(`${Math.round(s.openSpaceM2)} m2`, `Open space${s.openSpacePct != null ? `, ${Math.round(s.openSpacePct)} percent` : ''}`) : null,
         stat(s.garage.has ? (s.garage.facesStreet ? 'Faces street' : 'Not to street') : 'No garage', s.garage.distanceM != null ? `Garage, ${s.garage.distanceM.toFixed(1)} m from street` : 'Garage'),
-        stat(s.driveway.state === 'ok' ? `${s.driveway.lengthM.toFixed(1)} m` : s.driveway.state === 'none' ? 'None' : 'Not linked', 'Driveway to frontage')),
+        stat(s.driveway.state === 'ok' ? `${s.driveway.lengthM.toFixed(1)} m` : s.driveway.state === 'none' || s.driveway.state === 'off' ? 'None' : 'Not linked', 'Driveway to frontage')),
       h('ul', { class: 'gf-lines', dataset: { ps: 'flow-lines' } }, ...[...s.lines, ...gradingLinesOf(store.project, paint)].map((t) => h('li', null, t))),
       h('p', { class: 'gf-note' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); ctx.go(3); } }, 'Back to placement'), ' to move or turn the home.'));
   }
@@ -694,7 +696,7 @@ function mountCheckStep(ctx, { catalogue, getHomes, want = {} }) {
   return {
     el,
     nextLabel: 'Open the editor',
-    async onEnter() { await ensureFlowAerial(store); if (phone) { try { planAerial = await aerialOf(lotOf(store.project)); } catch { planAerial = null; } } preview = await mount3dPreview(view, store, catalogue); if (disposed) preview?.dispose?.(); },
+    async onEnter() { await within(ensureFlowAerial(store), 6000); if (phone) { try { planAerial = await within(aerialOf(lotOf(store.project)), 6000) || null; } catch { planAerial = null; } } preview = await mount3dPreview(view, store, catalogue); if (disposed) preview?.dispose?.(); },
     dispose() { disposed = true; off?.(); preview?.dispose?.(); fitCard.dispose(); },
   };
 }

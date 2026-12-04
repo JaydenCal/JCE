@@ -5,9 +5,11 @@
 import { placeHouse, defaultPose } from '../portal/place-house.js';
 import { autoPose } from '../portal/auto-place.js';
 import { lotOf } from '../model/placement.js';
+import { existingBuildingsOf } from '../site/existing-buildings.js';
 import { settleSiteItems } from '../site/site-items.js';
 import { fitPlan, marginIn, buildableArea } from '../site/fit-advice.js';
 import { buildingHull } from '../site/lotplan.js';
+import { followHouseName } from './house-name.js';
 import * as G from '../model/geometry.js';
 
 /**
@@ -15,6 +17,7 @@ import * as G from '../model/geometry.js';
  * lot) often does. Returns the pose for placeHouse with `turnedDeg`, or null when no turn fits. Same search as the fit card's Auto fit.
  */
 export function turnedPose(base, house, pose) {
+  if (existingBuildingsOf(base).length) return null; // an off square turn is not tried beside an existing building: it stays square to the street
   try {
     const scratch = structuredClone(base);
     placeHouse(scratch, house, pose);
@@ -59,12 +62,13 @@ export function swapHouse(store, house, { id = null, name = '' } = {}) {
   h.name = name || h.name || 'House';
   const { pose, fits, tooBig, turnedDeg = 0 } = poseFor(store.project, h);
   store.apply('Change house design', (p) => {
+    const oldNames = [p.name, p.placedHouse?.name];
     p.levels = [];
     p.site.tanks = [];
     placeHouse(p, h, pose);
     settleSiteItems(p);
     // The design name follows the chosen home (top bar, saved file, DXF and title block), unless the person typed their own name.
-    if (!p.nameEdited && h.name) p.name = String(h.name).slice(0, 80);
+    followHouseName(p, h.name, oldNames);
     p.placedHouse = tooBig ? { id, name: h.name, tooBig: true } : { id, name: h.name };
     if (turnedDeg) p.placedHouse.turnedToFit = Math.round(turnedDeg); // turned off square to the street so it fits this lot
   });

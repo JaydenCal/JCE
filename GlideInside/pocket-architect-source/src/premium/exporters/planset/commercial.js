@@ -8,7 +8,7 @@
 // has no levels). Neither carries a volume or a design size.
 
 import * as G from '../../../model/geometry.js';
-import { classifyEdges, requiredFor } from '../../../model/placement.js';
+import { classifyEdges, primaryFront, requiredFor } from '../../../model/placement.js';
 import { inwardNormalOf, clearances } from '../../../site/lotplan.js';
 import { analyse } from '../../../commercial/analyse.js';
 import { mezzanineOf, officeOf, facadeLayout, onFacade, rowFrame, rowPoint } from '../../../commercial/layout.js';
@@ -32,6 +32,7 @@ import { compute as financeCompute, compareScenarios as financeCompare, COMPARE_
 import { FINANCE_DATA as FIN_DATA } from '../../../finance/engine.js';
 import { AREA, fit } from './frame.js';
 import { drawSite, drawnContext, roadModel, siteView, fitView, northPoint, northDegOf, SITE_SCALES, SCALES_BEYOND, VP } from './site.js';
+import { levelsSource } from './levels-source.js';
 import { hasGround, groundLevelFn, drawGroundLayer, streamMark, outwardSpots, cornersOf, intervalText } from './contours.js';
 import { levelsModel, fflText } from './levels.js';
 import { envelopePoly } from './lot.js';
@@ -139,7 +140,7 @@ function placeOsd(lot, covered) {
   const w = Math.sqrt(target * 2) * 1000;
   const h = w / 2;
   const edges = classifyEdges(lot);
-  const fe = edges.find((e) => e.kind === 'front') || edges[0];
+  const fe = primaryFront(edges) || edges[0];
   const dir = fe ? G.norm(G.sub(fe.b, fe.a)) : { x: 1, y: 0 };
   const inward = fe ? inwardNormalOf(lot, fe.index) : { x: 0, y: 1 };
   const fm = fe ? G.lerp(fe.a, fe.b, 0.5) : G.polygonCentroid(lot.boundary);
@@ -1103,7 +1104,7 @@ export function drawLayout(doc, model) {
     if (lenOf(A, B) < 4) continue;
     if (row.requiredM != null && Math.abs(row.clearanceM - row.requiredM) < 0.005) continue;
     const over = row.status === 'outside';
-    const box = dimLine(doc, A, B, `${Math.abs(row.clearanceM).toFixed(2)} m`, { colour: over ? RED : PEN.dim, size: 7, textSide: -1, field });
+    const box = dimLine(doc, A, B, `${Math.abs(row.clearanceM).toFixed(2)} m`, { colour: PEN.ink, size: 7, textSide: -1, field });
     if (box) field.addBox(box);
     field.addSeg(A, B);
   }
@@ -1180,7 +1181,7 @@ export function drawLayout(doc, model) {
   if (accessAnchor) callout(accessAnchor, 'SITE ACCESS AND CROSSOVER\n(INDICATIVE)', [70, 74, 82]);
   if (model.land.pct != null) {
     const lpts = lot.boundary.map(T);
-    const front = edges.find((e) => e.kind === 'front');
+    const front = primaryFront(edges);
     const target = front ? T(G.lerp(front.a, front.b, 0.5)) : lpts[0];
     const spots = [];
     const lbb = G.bbox(lpts);
@@ -1204,6 +1205,7 @@ export function drawLayout(doc, model) {
     ffl.push({ poly: plan.map(T), text: fflText(levels, levels.fflOf(plan)) });
   }
   const ground = drawGroundLayer(doc, { lot, levels, S: T, Si: view.Ti, rect: VP, field, masks, spots: outwardSpots(cornersOf(lot.boundary), T), ffl, mark: gmark });
+  { const ls = levelsSource(lot); if (ls?.label && lot.boundary?.length >= 3) { const lb = G.bbox(lot.boundary.map(T)); doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(0, 0, 0); const tw = doc.getTextWidth(ls.label); doc.text(ls.label, Math.min(VP.x1 - tw / 2 - 2, Math.max(VP.x0 + tw / 2 + 2, (lb.minX + lb.maxX) / 2)), Math.min(lb.maxY + 5, VP.y1 - 3), { align: 'center' }); } }
 
   northAndScale(doc, field, project, scale, view);
 
@@ -1217,6 +1219,7 @@ export function drawLayout(doc, model) {
     ['Landscaping (indicative)', model.land.pct != null ? `${model.land.pct} %` : 'n/a'],
     ['Bays, shown / required', `${ratio.provided} / ${ratio.required}`],
     ground.interval && ground.stroked ? ['Contours', intervalText(ground.interval)] : null,
+    ...(levelsSource(lot)?.kv || []),
     levels.has ? null : ['Ground levels', 'None for this lot'],
   ].filter(Boolean);
   const notes = [

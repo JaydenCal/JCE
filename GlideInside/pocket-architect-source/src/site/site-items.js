@@ -7,7 +7,7 @@
 // Other site equipment (a hot water unit, an air conditioner) is furniture on a level, so it already moves with the house.
 
 import * as G from '../model/geometry.js';
-import { lotOf, envelopeOf, translateHouse, rotateHouse, classifyEdges, ATTACH_REACH_MM } from '../model/placement.js';
+import { lotOf, envelopeOf, translateHouse, rotateHouse, classifyEdges, primaryFront, ATTACH_REACH_MM } from '../model/placement.js';
 import { buildingRings, deriveDriveway, storedDriveway, setStoredDriveway, inwardNormalOf } from './lotplan.js';
 
 export const DRIVEWAY_REROUTED = 'Driveway re-routed to suit the new position.';
@@ -77,7 +77,7 @@ export function settleSiteItems(project, { quiet = false } = {}) {
   if (tanks.length) {
     const ctx = context(project);
     if (ctx.rings.length) {
-      const f = classifyEdges(lot).find((e) => e.kind === 'front');
+      const f = primaryFront(classifyEdges(lot));
       const fn = f ? inwardNormalOf(lot, f.index) : null;
       const depth = (p) => (fn ? G.dot(G.sub(p, f.a), fn) : 0);
       const houseFront = fn ? Math.min(...ctx.rings.flat().map(depth)) : 0;

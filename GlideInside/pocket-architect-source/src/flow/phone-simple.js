@@ -33,7 +33,7 @@ import { listRoomTabs } from '../viewer3d/rooms.js';
 import { aerialOn, hasAerial, setAerial } from '../site/aerial-pref.js';
 import { runUpload } from '../site/upload/flow.js';
 import { writeFlow, flowOf } from './state.js';
-import { GET_LABEL, QUOTE_LINE, CONCEPT_LINE, consentText, areaBuilderFor, TIMEFRAME_Q, TIMEFRAMES, OWNERSHIP_Q, OWNERSHIPS, PRIVACY_PATH, PRIVACY_LINE, leadProblems, rememberedLead, alreadyGave } from '../premium/free-planset.js';
+import { GET_LABEL, QUOTE_LINE, CONCEPT_LINE, consentText, areaBuilderFor, TIMEFRAME_Q, TIMEFRAMES, OWNERSHIP_Q, OWNERSHIPS, PRIVACY_PATH, PRIVACY_LINE, leadProblems, formPrefill, alreadyGave } from '../premium/free-planset.js';
 
 // What the buttons start from. Every id is an existing template in the plan library (src/catalogue). The granny flats are the designs under
 // the NSW 60 m2 secondary dwelling limit. Order on the Pick step (owner 25/11/2026): granny flats first (1 and 2 bedroom), then shed houses,
@@ -353,7 +353,7 @@ function mountPlans(ctx) {
   const note = h('p', { class: 'gf-note gf-ps-note' }, CONCEPT_LINE);
 
   // The short form: name, email, suburb and the consent tick. It opens under the primary button; submitting saves the lead, then downloads.
-  const mem = rememberedLead() || {};
+  const mem = formPrefill(store.project, { profile: (typeof window !== 'undefined' ? window.__ps?.profiles?.controller?.state?.profile : null) || null });
   const input = (name, label, attrs = {}) => {
     const i = h('input', { id: `gfps-${name}`, type: attrs.type || 'text', autocomplete: attrs.autocomplete || 'off', maxlength: '120', value: mem[name] || '', required: true, dataset: { ps: `phone-lead-${name}` } });
     return { i, row: h('div', { class: 'gf-ps-field' }, h('label', { for: `gfps-${name}` }, label), i) };

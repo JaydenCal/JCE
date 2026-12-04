@@ -1,16 +1,8 @@
-// Browser download helper: object URL plus a temporary <a download>.
+// Browser download helper: starts at once and leaves a "Download again" link (download-again.js).
+import { startDownload } from '../download-again.js';
 
 export function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.rel = 'noopener';
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  startDownload(blob, filename);
 }
 
 export default downloadBlob;

@@ -15,10 +15,11 @@
 import { trialJsPDF } from '../watermark.js';
 import { schemeColours } from '../../../model/colour-schemes.js';
 import { slugify, ascii } from '../shared.js';
+import { exportFilename } from '../index.js';
 import { projectCode, projectTitle } from '../eng/brand.js';
 import { alignProject } from '../eng/index.js';
 import { buildingAxes, collectTriangles, drawElevations as drawHouseElevations, drawSection as drawHouseSection, elevationScale, sectionScale, drawSectionMarker } from '../eng/views.js';
-import { clean, cleanedDoc, withSuperscripts } from '../eng/kit.js';
+import { clean, cleanedDoc, withSuperscripts, levelsDebug } from '../eng/kit.js';
 import { titleLotDp } from '../../../site/lotplan.js';
 import { prepare, toSiteLot } from './lot.js';
 import { builderOf } from './titleblock.js';
@@ -27,6 +28,7 @@ import { drawCover, localityScale, localityView } from './cover.js';
 import { renderSetViews, drawViews3dSheet } from './views3d.js';
 import { cleanViews3d } from './views3d-clean.js';
 import { resolveLocality } from './locality.js';
+import { withDesignRoofType } from '../../../model/derived-roof.js';
 import { syncCurrency } from '../../../site/custom-rules.js';
 import { sheetNotes } from '../../../site/upload/sheet-text.js';
 import { drawSite, siteView } from './site.js';
@@ -46,6 +48,8 @@ import { existingBuildingsOf } from '../../../site/existing-buildings.js';
 
 void schemeColours;
 
+/** C100A: the no aerial site plan carries the floor layout of the dwelling inside its footprint (C100 keeps the hatched footprint). */
+export const SITE_CLEAN_TITLE = 'SITE PLAN – FLOOR LAYOUT (NO AERIAL)';
 export const PREVIEW_TITLE = 'PREVIEW, NOT TO SCALE';
 export const PREVIEW_FOOTER = 'Preview only, not to scale. The to-scale plan set is free with your details in the full tool.';
 
@@ -79,7 +83,7 @@ export function planSetSheets({ project, lot, kind, catalogue = null, feasibilit
   if (kind === 'site') {
     sheets.push({ id: 'site', code: 'C100', title: 'SITE PLAN', scale: lot ? `1:${siteView(project, lot).scale} @ A3` : 'NTS' });
     // The same plan on a plain white sheet, straight after the first one (C100A keeps every later code as it was).
-    sheets.push({ id: 'siteclean', code: 'C100A', title: 'SITE PLAN NO AERIAL', scale: lot ? `1:${siteView(project, lot).scale} @ A3` : 'NTS' });
+    sheets.push({ id: 'siteclean', code: 'C100A', title: SITE_CLEAN_TITLE, scale: lot ? `1:${siteView(project, lot).scale} @ A3` : 'NTS' });
   }
   const hs = houseSheets(alignProject(project).project, catalogue);
   hs.forEach((h, i) => {
@@ -104,22 +108,9 @@ const noScaleText = (t) => (typeof t === 'string' ? t.replace(/Scale 1:\d+ @ A3\
 /** The cladding line of an outbuilding's elevation notes. */
 const cladNote = (t) => { const f = t?.building?.def?.wallFinish ? t.building.def.wallFinish(t.params) : null; return f ? `Wall cladding: ${f.name}.` : ''; };
 
-// Owner rule (30/11/2026): every note, label, level and RL tag, dimension string, caption, legend and title block text in a plan set is black, and so are the
-// dimension lines, arrows, leaders and the concept stamp box. Meaningful linework (red lot boundary, setback lines, the aerial) keeps its colour, as do hatches and fills.
-// Every sheet draws through this wrapper, so a text colour set anywhere in the sheet code (including the shared eng kit) comes out black.
-export const BLACK_TEXT = [0, 0, 0];
-const ANNOTATION_RGB = [[0, 112, 140] /* PEN.dim */, [11, 122, 133] /* teal level and dimension leaders */, [20, 48, 74] /* navy */, [184, 26, 26] /* concept stamp border */];
-const isAnnotation = (a) => a.length >= 3 && ANNOTATION_RGB.some((c) => c[0] === a[0] && c[1] === a[1] && c[2] === a[2]);
-export function blackInk(doc) {
-  return new Proxy(doc, {
-    get(t, prop) {
-      if (prop === 'setTextColor') return () => t.setTextColor(0, 0, 0);
-      if (prop === 'setDrawColor' || prop === 'setFillColor') return (...a) => t[prop](...(isAnnotation(a) ? BLACK_TEXT : a));
-      const v = t[prop];
-      return typeof v === 'function' ? v.bind(t) : v;
-    },
-  });
-}
+// Owner rule (30/11/2026): all plan set text black. blackInk lives in the shared eng kit so the engineering plan set uses it too.
+export { BLACK_TEXT, blackInk } from '../eng/kit.js';
+import { blackInk } from '../eng/kit.js';
 
 function withoutScales(JsPDF) {
   function PreviewPDF(...args) {
@@ -165,7 +156,7 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
   // A commercial layout is never moved onto the lot (the house placement would drag its generated walls away from the spec).
   const prep = placed ? { project: structuredClone(project), lot: withLotIds(toSiteLot(lot) || (lotOf(project) ? project.site.lot : null)) } : prepare(project, lot);
   if ((kind === 'site' || placed) && !prep.lot) throw new Error(`A ${placed ? (shed ? 'shed plan set' : 'commercial plan set') : 'site plan'} needs the lot (boundary polygon).`);
-  const wp = prep.project;
+  const wp = placed ? prep.project : withDesignRoofType(prep.project);
   if (placed) wp.site = { ...(wp.site || {}), lot: prep.lot };
   const siteLot = prep.lot; // the house plan also quotes the lot when there is one
   // One indicative line for the site sheet notes: the site cost estimate, GST excluded and included. Loaded on demand; any failure just leaves the line out.
@@ -185,7 +176,7 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
   // The 3D views drape the same aerial the sheets print: the lot's own stored one, else the locality aerial resolved above (and none when "Include aerial underlay" is off).
   // 3D renders from the app's 3D scene (cover picture and the 3D VIEWS sheet). A server build is sent the browser's pictures (views3d); a browser build draws them
   // offscreen here. With no WebGL, or no lot, there are none: the sheet and the cover picture are left out rather than printing an empty frame.
-  const v3 = views3d !== undefined ? cleanViews3d(views3d) : typeof document !== 'undefined' && siteLot ? await renderSetViews(wp, { catalogue, aerial: locality.aerial, includeAerial }).catch(() => null) : null;
+  const v3 = views3d !== undefined ? cleanViews3d(views3d) : typeof document !== 'undefined' && siteLot ? await renderSetViews(wp, { catalogue, aerial: locality.aerial, includeAerial, preview }).catch(() => null) : null;
   const sheets = planSetSheets({ project: wp, lot: kind === 'site' || placed ? siteLot : null, kind, catalogue, feasibility, levels, has3d: !!v3?.views?.length });
   const aligned = placed ? { project: wp } : alignProject(wp);
   const id = projectCode(wp);
@@ -198,7 +189,7 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
 
   const raw = new JsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3', compress: true });
   raw.giStampMargin = true; // the trial or sample stamp line goes in the sheet margin below the border, clear of the notes and the strip (watermark.js)
-  raw.setProperties({ title: `${ascii(title)} concept plan set`, subject: 'Concept design plans, to be checked by a suitably qualified person', author: bld?.name || ENTITY, creator: bld ? `${bld.name || 'Builder'} plan set` : shed ? 'Glide Inside outbuilding plans' : commercial ? 'Glide Inside commercial layout' : 'Glide Inside lot viewer' });
+  raw.setProperties({ title: `${ascii(title)} concept plan set`, subject: `Concept design plans, to be checked by a suitably qualified person${levelsDebug(project)}`, author: bld?.name || ENTITY, creator: bld ? `${bld.name || 'Builder'} plan set` : shed ? 'Glide Inside outbuilding plans' : commercial ? 'Glide Inside commercial layout' : 'Glide Inside lot viewer' });
   const doc = blackInk(withSuperscripts(cleanedDoc(raw)));
   // House elevations and sections (A200, A300, A301): one pass over the 3D model, the sheet scales follow what fits.
   const viewArea = { x0: AREA.x0 + 2, y0: AREA.y0 + 2, x1: AREA.x1 - 2, y1: AREA.y1 - 8 };
@@ -224,9 +215,10 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
     if (ex) ex.scale = existingScale(wp, siteLot, { aerial: true });
   }
 
-  // Residential C100 sits on the lot aerial (washed, upright like the commercial C100) when one is available; C100A never does.
-  const siteAerial = !commercial && !preview && locality.aerial ? locality.aerial : null;
-  if (siteAerial && siteLot) { const sc = sheets.find((x) => x.id === 'site'); if (sc) sc.scale = `1:${siteView(wp, siteLot, { turn: false }).scale} @ A3`; }
+  // Residential C100 sits on the lot aerial (washed, upright like the commercial C100) when one is available; C100A never does. The free preview too:
+  // its cover printed the aerial while its C100 was left blank (release 8 review), so only the scale label stays "NOT TO SCALE" there.
+  const siteAerial = !commercial && (locality.siteAerial || locality.aerial) ? (locality.siteAerial || locality.aerial) : null;
+  if (siteAerial && siteLot && !preview) { const sc = sheets.find((x) => x.id === 'site'); if (sc) sc.scale = `1:${siteView(wp, siteLot, { turn: false }).scale} @ A3`; }
 
   sheets.forEach((s, i) => {
     if (i > 0) raw.addPage('a3', 'landscape');
@@ -240,10 +232,10 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
       if (s.id === 'cover') {
         const z = siteLot.zoning ? [siteLot.zoning.code && `Zone ${siteLot.zoning.code}`, siteLot.zoning.name].filter(Boolean).join(' ') : '';
         drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, notes: sheetNotes(shedNotes(), siteLot, { aerialShown: !!locality.aerial, aerial: locality.aerial }), lotLine: [siteLot.lga, z, siteLot.areaM2 && `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   '), thumbnail: shedThumbnail(cmodel), index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
-        strip = { ...strip, subtitle: 'Shed or outbuilding plans', kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot)} @ A3`]], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
+        strip = { ...strip, subtitle: 'Shed or outbuilding plans', kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`]], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
       } else if (s.id === 'site' || s.id === 'siteclean') {
         const over = s.id === 'site' && siteAerial ? aerialUnder(doc, siteAerial, siteView(wp, siteLot, { turn: false }).T) : false;
-        Object.assign(facts, drawSite(doc, wp, siteLot, { levels, overAerial: over, turn: !over }));
+        Object.assign(facts, drawSite(doc, wp, siteLot, { levels, overAerial: over, turn: !over, floor: s.id === 'siteclean' }));
         const kv = facts.kv.map(([k, v]) => [k === 'House footprint' ? 'Building footprint' : k, v]);
         strip = { ...strip, subtitle: ascii(title), kvTitle: 'SITE DATA', kv, notes: [...(s.id === 'site' && !siteAerial && !preview ? [...facts.notes, 'Aerial not available for this sheet.'] : facts.notes).filter((n) => !/driveway and crossover/i.test(n)), ...(existingBuildingsOf(wp).length ? ['Existing buildings are placed by the designer and are not surveyed.'] : [])], blocks: facts.blocks };
       } else {
@@ -260,9 +252,9 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
       if (s.id === 'cover') {
         const z = siteLot.zoning ? [siteLot.zoning.code && `Zone ${siteLot.zoning.code}`, siteLot.zoning.name].filter(Boolean).join(' ') : '';
         drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, notes: sheetNotes([...(zoneMismatch(siteLot) ? [`${RESIDENTIAL_NOTE}.`] : []), ...commercialNotes(cmodel.stats)], siteLot, { aerialShown: !!locality.aerial, aerial: locality.aerial }), lotLine: [siteLot.lga, z, siteLot.areaM2 && `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   '), thumbnail: coverThumbnail(cmodel), index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
-        strip = { ...strip, subtitle: cap1(layoutKind(cmodel.stats)), kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot)} @ A3`], ...(cmodel.stats.units ? [['Units', String(cmodel.stats.units)]] : [])], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
+        strip = { ...strip, subtitle: cap1(layoutKind(cmodel.stats)), kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`], ...(cmodel.stats.units ? [['Units', String(cmodel.stats.units)]] : [])], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
       } else {
-        if (s.id === 'existing') r = drawExisting(doc, wp, siteLot, { aerial: locality.aerial || null, levels });
+        if (s.id === 'existing') r = drawExisting(doc, wp, siteLot, { aerial: locality.siteAerial || locality.aerial || null, levels });
         else if (s.id === 'existingclean') r = drawExisting(doc, wp, siteLot, { aerial: null, levels, clean: true });
         else if (s.id === 'layout') r = drawLayout(doc, cmodel);
         else if (s.id === 'levels') r = drawLevelsPlan(doc, cmodel, levels);
@@ -275,11 +267,11 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
       }
     } else if (s.id === 'cover') {
       drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
-      strip = { ...strip, subtitle: kind === 'site' ? 'Site plan and house plan' : 'House plan', kvTitle: 'SITE DATA', kv: siteLot ? [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot)} @ A3`]] : [], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
+      strip = { ...strip, subtitle: kind === 'site' ? 'Site plan and house plan' : 'House plan', kvTitle: 'SITE DATA', kv: siteLot ? [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`]] : [], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
     } else if (s.id === 'site' || s.id === 'siteclean') {
       // C100A is drawn with no aerial image: white sheet, cadastre and linework only. C100 goes over the washed aerial with red boundaries.
       const over = s.id === 'site' && siteAerial ? aerialUnder(doc, siteAerial, siteView(wp, siteLot, { turn: false }).T) : false;
-      Object.assign(facts, drawSite(doc, wp, siteLot, { levels, overAerial: over, turn: !over }));
+      Object.assign(facts, drawSite(doc, wp, siteLot, { levels, overAerial: over, turn: !over, floor: s.id === 'siteclean' }));
       strip = { ...strip, subtitle: ascii(title), kvTitle: 'SITE DATA', kv: facts.kv, notes: [...(s.id === 'site' && !siteAerial && !preview ? [...facts.notes, 'Aerial not available for this sheet.'] : facts.notes), ...(s.id === 'site' && siteCostNote ? [siteCostNote] : [])], blocks: facts.blocks };
     } else if (s.id === 'elev' || s.id === 'sect') {
       const empty = !tris.length;
@@ -306,7 +298,10 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
 
   const bytes = new Uint8Array(raw.output('arraybuffer'));
   const blob = new Blob([bytes], { type: 'application/pdf' });
-  const filename = `${bld?.name ? slugify(bld.name, 'builder') : 'Glide-Inside'}-${slugify(title, 'concept')}-${shed ? 'shed-plan-set' : commercial ? 'commercial-plan-set' : kind === 'site' ? 'site-plan-set' : 'house-plan-set'}${preview ? '-preview' : ''}.pdf`;
+  // Residential sets follow the export naming rule (<design>-<street address>-<DD-MM-YYYY>-plans.pdf, exporters/index.js), as the Export menu does.
+  const filename = !shed && !commercial
+    ? exportFilename('pdf', { ...wp, name: title, mode: 'residential' }, date).replace(/\.pdf$/, preview ? '-preview.pdf' : '.pdf')
+    : `${bld?.name ? slugify(bld.name, 'builder') : 'Glide-Inside'}-${slugify(title, 'concept')}-${shed ? 'shed-plan-set' : 'commercial-plan-set'}${preview ? '-preview' : ''}.pdf`;
   if (download && typeof document !== 'undefined') {
     const { downloadBlob } = await import('../download.js');
     downloadBlob(blob, filename);

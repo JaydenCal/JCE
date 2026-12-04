@@ -16,7 +16,7 @@ export function mapBox(lot, { margin = 0.18 } = {}) {
 
 /** Frontage length in metres (the street edges together), or null. */
 export function frontageM(lot) {
-  const f = classifyEdges(lot).filter((e) => e.kind === 'front');
+  const f = classifyEdges(lot).filter((e) => e.kind === 'front' && !e.splay); // a corner splay is never the frontage
   return f.length ? f.reduce((t, e) => t + G.dist(e.a, e.b), 0) / 1000 : null;
 }
 
@@ -74,5 +74,6 @@ export function setbacksText(lot) {
   }
   if (lot.setbacksDefault) return 'Council rules not loaded. Indicative setbacks are used';
   if (lot.setbacksStatus === 'error') return 'Council rules could not be loaded. Check with council';
+  if (lot.setbacksStatus === 'needs-frontage') return 'Setbacks not checked yet. Confirm the street frontage';
   return 'Working out the setbacks';
 }

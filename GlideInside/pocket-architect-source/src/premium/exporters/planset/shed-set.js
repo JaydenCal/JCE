@@ -37,7 +37,7 @@ export function shedSheetPlan(project, lot, { levels = null, siteScale = 'NTS', 
   const out = [
     { id: 'cover', code: 'C000', title: 'COVER SHEET AND DRAWING INDEX', scale: 'AS SHOWN' },
     { id: 'site', code: 'C100', title: 'SITE PLAN', scale: siteScale },
-    { id: 'siteclean', code: 'C100A', title: 'SITE PLAN NO AERIAL', scale: siteScale },
+    { id: 'siteclean', code: 'C100A', title: 'SITE PLAN – FLOOR LAYOUT (NO AERIAL)', scale: siteScale },
   ];
   const targets = viewTargets(project).filter((t) => t.kind === 'building');
   const many = targets.length > 1;

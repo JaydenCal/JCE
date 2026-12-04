@@ -81,6 +81,13 @@ function sheetNames(layout, count) {
 const SCALE_CHOICES = [['auto', 'Auto'], ['20', '1:20'], ['50', '1:50'], ['100', '1:100'], ['200', '1:200'], ['500', '1:500']];
 const PAPER_CHOICES = ['A3', 'A1'];
 
+// The last PDF built for a preview, kept by the design it was built from. Opening the preview again (or a change that does not touch the design,
+// such as the scale box) reuses it, so only the first preview of a design pays for drawing every sheet. One entry: a PDF is a few MB.
+const buildCache = { key: '', bytes: null, layout: null };
+export const previewBuildCache = buildCache;
+const keyOf = (payload, extra) => { try { return `${JSON.stringify(payload)}|${extra}`; } catch { return ''; } };
+const nextTask = () => new Promise((r) => setTimeout(r, 0));
+
 /**
  * hooks (tests and host pages): { buildPdf(project) -> Uint8Array, loadPdf(bytes) -> doc, renderPage(page, scale, watermark) -> canvas }.
  */
@@ -251,13 +258,31 @@ export function openPdfPreview({ layer, project, store = null, config = {}, cata
       }
       if (stale()) return { pages: 0, status: 'closed' };
       const payload = exportPayload(current());
-      let bytes = hooks.buildPdf
-        ? await hooks.buildPdf(payload, image)
-        : await (async () => {
-            const jsPDF = await loadJsPDF();
-            const { buildPdfBytes } = await import('./exporters/index.js');
-            return buildPdfBytes(payload, { jsPDF, image, config, catalogue, terms: termsForExport() });
-          })();
+      // Progress per sheet while the sheets are drawn (not only while they are rasterised), and a turn for the page between sheets so it stays alive.
+      const onSheet = async ({ n, total, phase }) => {
+        if (stale()) throw Object.assign(new Error('stale'), { stale: true });
+        status.hidden = false;
+        status.lastChild.textContent = phase === 'prepare' ? ' Preparing the site images' : ` Drawing sheet ${n} of ${total}`;
+        await nextTask();
+      };
+      // Every input of the build is in the key: the design, the entitlement, the cover picture, the accepted terms and the date printed on the sheets.
+      const terms = termsForExport();
+      const ckey = hooks.buildPdf ? '' : keyOf(payload, `${entitled}|${free}|${image ? `${image.length}:${image.slice(-64)}` : 'noimg'}|${terms?.version || ''}|${new Date().toDateString()}`);
+      let bytes;
+      if (ckey && buildCache.key === ckey && buildCache.bytes) {
+        bytes = buildCache.bytes.slice(); // pdf.js takes the buffer it is given
+        Object.defineProperty(bytes, 'layout', { value: buildCache.layout, enumerable: false });
+      } else {
+        bytes = hooks.buildPdf
+          ? await hooks.buildPdf(payload, image)
+          : await (async () => {
+              const jsPDF = await loadJsPDF();
+              const { buildPdfBytes } = await import('./exporters/index.js');
+              return buildPdfBytes(payload, { jsPDF, image, config, catalogue, terms, onSheet, preview: true });
+            })();
+        // A set built while the aerial could not be had is not kept: the next preview tries again rather than showing a blank site plan forever.
+        if (ckey && !stale() && bytes.layout?.complete !== false) { buildCache.key = ckey; buildCache.bytes = bytes.slice(); buildCache.layout = bytes.layout || null; }
+      }
       const layout = bytes.layout;
       setupNote.textContent = layout?.note || '';
       setupNote.classList.toggle('is-warn', !!layout?.note);
@@ -304,6 +329,7 @@ export function openPdfPreview({ layer, project, store = null, config = {}, cata
       track('ps_pdf_preview', { pages: state.pages.length, entitled });
       return { pages: state.pages.length, status: 'ok' };
     } catch (e) {
+      if (e?.stale) return { pages: 0, status: 'closed' };
       console.warn('[premium] preview failed', e);
       if (!stale()) {
         status.hidden = false;

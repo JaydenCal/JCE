@@ -9,6 +9,7 @@
 //   window.__ps.portal.setLot(lot)          { name, polygonMm, frontEdgeIndices, picked, address, lot, dp, lga, zone }: the lot and its setbacks
 //   window.__ps.portal.getLot()             the lot details for the JCE enquiry form
 
+import { registerHouseNames } from '../lotcard/house-name.js';
 import { setAerialDefault, readAerialChoice, setAerial, aerialDefault } from '../site/aerial-pref.js';
 import { setAssistantAllowed } from '../ui/panel-hide.js';
 import { CONFIG } from '../config.js';
@@ -18,10 +19,12 @@ import { getPortalApi } from './api.js';
 import { injectStripStyles } from './app-strip-styles.js';
 import { applyBrandTheme, clearBrandTheme, applyWhiteLabel } from './theme-css.js';
 import { signInUrl, portalUrl } from './links.js';
+import { clearBuilderState } from './session-clear.js';
 import { forEditing } from '../flow/state.js';
 import { designMode as isDesignMode, clientLike as isClientLike, wantsGlide, fullEditorHref, designNewHref } from './design-mode.js';
 import { SAMPLE_LOT, lotEnvelope, portalLotToSiteLot } from './envelope.js';
-import { rankDesigns } from './fit.js';
+import { rankDesignsAsync } from './fit.js';
+import { sliceMap, whenIdle, yieldToMain } from '../lib/idle.js';
 import { startPlacement } from './placement.js';
 import { defaultPose } from './place-house.js';
 import { autoPose } from './auto-place.js';
@@ -32,7 +35,6 @@ import { createProject } from '../model/schema.js';
 import { createDesignSource } from './design-source.js';
 import { commercialUi } from '../commercial/mode.js';
 
-const LOGO_KEY = 'ps.logo';
 const AUTOSAVE = () => CONFIG.autosaveKey;
 const OWNER_KEY = 'ps.portal.owner';
 const EMPTY_LIBRARY = 'Your builder has not added house designs yet. Ask them to add one, or draw your own with Edit floor plan.';
@@ -97,8 +99,11 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
 
   // Branding: the builder's logo in the title block and the PDF.
   if (brand.logoDataUrl) {
-    try { localStorage.setItem(LOGO_KEY, brand.logoDataUrl); } catch { /* storage blocked */ }
-    app.getLogo = () => brand.logoDataUrl;
+    // Held in memory only: never written to localStorage, where the public (homeowner) flow would read it after the login ends.
+    const builderLogo = () => brand.logoDataUrl;
+    builderLogo.__builder = true;
+    builderLogo.__orig = app.getLogo;
+    app.getLogo = builderLogo;
   }
   // The PDF plan set leads with the builder's name and logo and credits Glide Inside in small print.
   // colours feed the siting report (src/premium/exporters/siting-report.js). No contact details beyond the builder's own on file.
@@ -259,14 +264,15 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
   // House designs -------------------------------------------------------------------------------------------------------------
   // Cached per session: a lot change re-ranks these, it does not refetch them (src/portal/design-source.js).
   const designSource = createDesignSource({ api, me, params, clientLike });
-  const loadDesigns = () => designSource.load();
+  const loadDesigns = () => designSource.load().then((l) => { registerHouseNames((l || []).map((d) => d.name)); return l; });
   // The lot card carousel: the builder's own library ranked by fit on the client's lot (never other builders' designs).
-  app.lotDesigns = (project) => designSource.lotDesigns(project || store.project);
+  app.lotDesigns = (project) => Promise.resolve(designSource.lotDesigns(project || store.project)).then((l) => { registerHouseNames((l || []).map((d) => d.name)); return l; });
   async function openPicker() {
     const list = h('div', { class: 'pas-list' }, h('p', { class: 'pas-empty' }, 'Loading designs...'));
     // A client with no block yet is asked to find it first: designs are never ranked against a sample lot.
     const noLot = clientLike && !lotOf(store.project) && !envelope;
-    const m = modal('House designs', h('div', null, noLot ? null : h('p', null, envelopeNow() ? `Ranked for ${lotOf(store.project)?.address || (lotIsSample ? SAMPLE_LOT.name : lot.address) || 'your lot'}. Designs that do not fit can still be placed.` : lotOf(store.project) ? 'Setbacks are not available for this lot, so designs are not ranked. Check with council.' : 'Find your block to see which designs fit.'), list), []);
+    let gone = false;
+    const m = modal('House designs', h('div', null, noLot ? null : h('p', null, envelopeNow() ? `Ranked for ${lotOf(store.project)?.address || (lotIsSample ? SAMPLE_LOT.name : lot.address) || 'your lot'}. Designs that do not fit can still be placed.` : lotOf(store.project) ? 'Setbacks are not available for this lot, so designs are not ranked. Check with council.' : 'Find your block to see which designs fit.'), list), [], { onClose: () => { gone = true; } });
     let designs;
     try { designs = await loadDesigns(); } catch (e) { list.replaceChildren(h('p', { class: 'pas-empty' }, e.message || 'Could not load designs.')); return; }
     if (!designs.length) {
@@ -281,16 +287,19 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
         h('button', { class: 'pas-btn pas-btn--primary', type: 'button', onclick: () => { m.close(); findMyBlock(); } }, 'Find my block')));
       return;
     }
-    // The builder's own designs first, then the Glide Inside library; within each, best fit first.
-    const rank = (list2) => (envelopeNow() ? rankDesigns(list2, envelopeNow()) : list2.map((d) => ({ ...d, fit: null })));
+    // The builder's own designs first, then the Glide Inside library; within each, best fit first. Ranked and drawn a design at a time with a turn for
+    // the browser between slices, so a big library never freezes the page (the list fills in as it goes).
+    const env0 = envelopeNow();
+    const rank = async (list2) => (env0 ? (await rankDesignsAsync(list2, env0, { isCancelled: () => gone })) || [] : list2.map((d) => ({ ...d, fit: null })));
     const byGroup = (g) => rank(designs.filter((d) => d.group === g));
     // Internal test account: every other builder's designs, one group per builder (builder name as the header), read only.
     const builderNames = [...new Set(designs.filter((d) => d.group === 'other').map((d) => d.builderName))].sort((a, b) => a.localeCompare(b));
-    const others = builderNames.flatMap((n) => rank(designs.filter((d) => d.group === 'other' && d.builderName === n)));
-    const ranked = [...byGroup('builder'), ...others, ...byGroup('glide')];
+    const others = (await Promise.all(builderNames.map((n) => rank(designs.filter((d) => d.group === 'other' && d.builderName === n))))).flat();
+    const ranked = [...(await byGroup('builder')), ...others, ...(await byGroup('glide'))];
+    if (gone) return;
     clear(list);
     let lastGroup = null;
-    for (const d of ranked) {
+    await sliceMap(ranked, (d) => {
       const key = d.group === 'other' ? `other:${d.builderName}` : d.group;
       if (key !== lastGroup) { list.append(h('div', { class: 'pas-group' }, d.group === 'glide' ? 'Glide Inside library' : d.group === 'other' ? `${d.builderName} (read only)` : `${brand.displayName || me.org.name} designs`)); lastGroup = key; }
       const svg = (() => { try { return svgDataUri(projectToSvg(d.project)); } catch { return ''; } })();
@@ -298,7 +307,7 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
         svg ? h('img', { src: svg, alt: '' }) : null,
         h('span', null, h('strong', null, d.name),
           h('small', null, d.fit?.badge ? h('span', { class: 'pas-badge', 'data-fit': d.fit.status }, d.fit.badge) : null, d.fit?.reason || '', d.fit?.reason ? '' : ''))));
-    }
+    }, { isCancelled: () => gone });
   }
   // The envelope that applies now: the lot on the design (Find my block) when it carries one, else the portal lot.
   const envelopeNow = () => {
@@ -311,6 +320,9 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
     const { askPlaceChoice } = await import('../ui/place-choice.js');
     const mode = await askPlaceChoice(store.project, d.name);
     if (!mode) return;
+    // Say so and let the page paint before the fit search runs, so a click is answered at once (the work below is a long task on a big lot).
+    statusLine.textContent = `Placing ${d.name}...`;
+    await yieldToMain();
     const replace = mode === 'replace';
     const house = structuredClone(d.project);
     house.name = d.name;
@@ -392,20 +404,25 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
   let autoTimer = 0;
   let autoBusy = false;
   const worthSaving = () => !!lotOf(store.project) || store.project.levels.some((l) => l.rooms.length || l.walls.length);
+  let saveAgain = false; // an edit arrived while a save was on its way: save once more the moment it lands (no timer, so a hidden page still gets it)
   async function autoSave() {
     autoTimer = 0;
-    if (autoBusy) { scheduleAuto('retry'); return; }
+    if (autoBusy) { saveAgain = true; return; }
     if (!isClient || reviewOwner || store.readOnly || !worthSaving()) return;
     autoBusy = true;
     try { await saveProject({ quiet: true }); } finally { autoBusy = false; }
+    if (saveAgain) { saveAgain = false; clearTimeout(autoTimer); autoSave(); }
   }
   function scheduleAuto(label) {
     if (!isClient || reviewOwner || store.readOnly || /^(Open project|Undo|Redo)/.test(String(label || ''))) return;
     clearTimeout(autoTimer);
-    autoTimer = setTimeout(autoSave, 3000);
+    autoTimer = setTimeout(() => { whenIdle(autoSave, 4000); }, 3000); // the save serialises the whole design: do it when the page is idle, never in the middle of a swap
   }
   store.on('project', (e) => scheduleAuto(e?.label));
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && autoTimer) { clearTimeout(autoTimer); autoSave(); } });
+  // Hidden (tab switch, close, phone lock): save now when an edit is waiting, whether its timer or its idle wait is pending, or a save is in flight.
+  const flushAuto = () => { if (autoTimer || autoBusy) { clearTimeout(autoTimer); autoSave(); } };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAuto(); });
+  window.addEventListener('pagehide', flushAuto);
   async function saveToLibrary() {
     try {
       await api.saveHouse({ name: store.project.name || 'Untitled house', project: store.project });
@@ -443,7 +460,8 @@ export async function initPortalMode(app, { api = getPortalApi(), location: loc 
     clearInterval(timer);
     clearBrandTheme();
     try { await api.signOut(); } catch { /* already signed out */ }
-    try { localStorage.removeItem(AUTOSAVE()); localStorage.removeItem(LOGO_KEY); localStorage.removeItem(OWNER_KEY); } catch { /* ignore */ }
+    clearBuilderState();
+    
     loc.href = signInUrl();
   }
 

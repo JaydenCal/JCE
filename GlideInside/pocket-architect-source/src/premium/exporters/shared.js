@@ -382,7 +382,13 @@ export function compactPages(doc, { minOps = 200 } = {}) {
     if (!pages) return;
     for (let i = 1; i < pages.length; i += 1) {
       const p = pages[i];
-      if (Array.isArray(p) && p.length >= minOps) p.splice(0, p.length, p.join('\n')); // in place: jsPDF holds a reference to the array
+      if (Array.isArray(p) && p.length >= minOps) {
+        // In place: jsPDF holds a reference to the array. The flat head from an earlier pass is joined on with +, which V8 keeps as a rope, so each
+        // pass costs only the new operators (it used to copy the whole page again every 400 views: quadratic on a page of millions of operators).
+        const head = typeof p[0] === 'string' && p.length > 1 && p[0].length > 4096 ? p[0] : null;
+        const flat = head === null ? p.join('\n') : `${head}\n${p.slice(1).join('\n')}`;
+        p.splice(0, p.length, flat);
+      }
     }
   } catch {
     /* a memory saving only */

@@ -121,6 +121,7 @@ export function mountLotStep(ctx, { extra = null, sampleOptions = { commercial: 
       failed = !!r.failed;
       if (!pick && failed) { error = SEARCH_BUSY_TEXT; slow = true; }
       else if (!pick && r.error) { error = r.error.message || 'The address search is not available right now.'; slow = r.error.code === 'SLOW'; }
+      if (!pick) setSugg([]); // the status line says it once; a busy dropdown left open covers the Try a sample lot and Keep drawing buttons
     }
     loading = false;
     if (!pick && !error) { error = NOT_FOUND_TEXT; notFound = true; }

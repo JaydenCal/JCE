@@ -161,3 +161,109 @@ export function nearestEdge(boundary, p, tolMm) {
   });
   return best;
 }
+
+// The addressed street -----------------------------------------------------------------------------------------------------------
+// On a corner lot the frontage is the boundary that faces the street the lot is addressed to ("27 Thorold Way" fronts Thorold Way), not
+// whichever street edge happens to be shorter. The edge is matched through the road centrelines (lot.roads, each with a name).
+const TYPE_WORDS = {
+  st: 'street', str: 'street', rd: 'road', ave: 'avenue', av: 'avenue', dr: 'drive', drv: 'drive', ct: 'court', crt: 'court', cres: 'crescent', cr: 'crescent',
+  pl: 'place', hwy: 'highway', ln: 'lane', tce: 'terrace', ter: 'terrace', pde: 'parade', cl: 'close', wy: 'way', bvd: 'boulevard', blvd: 'boulevard',
+  cct: 'circuit', gr: 'grove', pwy: 'parkway', esp: 'esplanade', rise: 'rise', row: 'row', sq: 'square', mws: 'mews', trl: 'trail', rdge: 'ridge',
+};
+const TYPES = new Set(Object.values(TYPE_WORDS).concat(['way', 'close', 'lane', 'street', 'road', 'place', 'court', 'drive', 'avenue', 'crescent', 'highway', 'terrace', 'parade', 'circuit', 'grove', 'boulevard', 'loop', 'walk', 'track', 'steps', 'link', 'cove', 'glen', 'vale', 'view', 'heights', 'retreat']));
+
+/** "Thorold Wy" -> { full: 'thorold way', stem: 'thorold' } (stem is the name without its street type). */
+function streetKey(text) {
+  const words = String(text || '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean).map((w) => TYPE_WORDS[w] || w);
+  if (!words.length) return null;
+  const last = words[words.length - 1];
+  const stem = words.length > 1 && TYPES.has(last) ? words.slice(0, -1).join(' ') : words.join(' ');
+  return { full: words.join(' '), stem };
+}
+
+/** The street name in an address ("27 Thorold Way, Junction Hill NSW 2460" -> "Thorold Way"), or ''. Unit numbers, ranges and "Lot n" are dropped. */
+export function streetOfAddress(address) {
+  const first = String(address || '').split(',')[0] || '';
+  const m = first.trim().replace(/^(lot|unit|u|shop)\s*\d+[a-z]?\s*[,/]?\s*/i, '').replace(/^\d+[a-z]?\s*[/-]\s*/, '').replace(/^\d+[a-z]?(\s*-\s*\d+[a-z]?)?\s+/, '');
+  return /[a-z]/i.test(m) ? m.trim() : '';
+}
+
+const sameStreet = (a, b) => !!a && !!b && (a.full === b.full || (a.stem === b.stem && (a.full === a.stem || b.full === b.stem)));
+
+const SPLAY_MAX_MM = 10000;
+const SPLAY_TURN_DEG = 30;
+
+/**
+ * The corner splays among the street edges: a short edge (under 10 m, shorter than both) that sits between two other street edges and turns
+ * away from each of them. A splay joins the two streets of a corner lot; it is never the frontage. Returns a Set of edge indices.
+ */
+export function splayEdges(boundary, fronts) {
+  const n = boundary?.length || 0;
+  const set = new Set((fronts || []).filter((i) => Number.isInteger(i) && i >= 0 && i < n));
+  const out = new Set();
+  if (n < 4 || set.size < 3) return out;
+  const vec = (i) => ({ x: boundary[(i + 1) % n].x - boundary[i].x, y: boundary[(i + 1) % n].y - boundary[i].y });
+  const len = (i) => Math.hypot(vec(i).x, vec(i).y);
+  const turn = (i, j) => {
+    const a = vec(i); const b = vec(j);
+    const d = (a.x * b.x + a.y * b.y) / ((Math.hypot(a.x, a.y) * Math.hypot(b.x, b.y)) || 1);
+    return (Math.acos(Math.max(-1, Math.min(1, d))) * 180) / Math.PI;
+  };
+  for (const i of set) {
+    const p = (i - 1 + n) % n;
+    const q = (i + 1) % n;
+    if (!set.has(p) || !set.has(q)) continue;
+    if (len(i) < SPLAY_MAX_MM && len(i) < len(p) && len(i) < len(q) && turn(p, i) >= SPLAY_TURN_DEG && turn(i, q) >= SPLAY_TURN_DEG) out.add(i);
+  }
+  return out;
+}
+
+/**
+ * The frontage edge that faces the addressed street: the edge (among lot.frontEdges) whose nearest named road centreline is the road in the
+ * address. A corner splay is never the answer. When both street edges are the same addressed street, the shorter full edge is the frontage.
+ * Returns the edge index, or null when the address or the road names are missing, no road matches, or the match is not one edge
+ * of the frontage (so the caller keeps its own rule).
+ */
+export function addressedFrontEdge(lot, address = lot?.address) {
+  const b = lot?.boundary;
+  const fronts0 = (lot?.frontEdges || []).filter((i) => Number.isInteger(i) && i >= 0 && i < (b?.length || 0));
+  if (!b || fronts0.length < 2) return null;
+  const splays = splayEdges(b, fronts0);
+  const fronts = fronts0.filter((i) => !splays.has(i));
+  const want = streetKey(streetOfAddress(address));
+  const roads = (lot.roads || []).filter((r) => r?.name && Array.isArray(r.pts) && r.pts.length >= 4);
+  if (!want || !roads.length || !fronts.length) return null;
+  const lenOf = (i) => Math.hypot(b[(i + 1) % b.length].x - b[i].x, b[(i + 1) % b.length].y - b[i].y);
+  const hits = [];
+  for (const i of fronts) {
+    const a = b[i];
+    const c = b[(i + 1) % b.length];
+    const mid = [(a.x + c.x) / 2, (a.y + c.y) / 2];
+    let near = null;
+    for (const r of roads) {
+      const d = distToPolyline(mid, r.pts);
+      if (!near || d < near.d) near = { d, r };
+    }
+    if (near && sameStreet(want, streetKey(near.r.name))) hits.push({ d: near.d, i, len: lenOf(i) });
+  }
+  if (!hits.length) return null;
+  // One matching edge is the frontage. Several on the same street (a corner that wraps the addressed street): the shorter full edge.
+  return hits.reduce((a, c) => (c.len < a.len - 1 || (Math.abs(c.len - a.len) <= 1 && c.d < a.d) ? c : a)).i;
+}
+
+/**
+ * The primary frontage edge of a lot (index into boundary) from its street edges: the addressed street's edge when there is one, else the
+ * shortest street edge, never a corner splay. null when the lot has no street edge.
+ */
+export function primaryFrontEdge(lot, fronts = lot?.frontEdges) {
+  const b = lot?.boundary;
+  const list = (Array.isArray(fronts) ? fronts : []).filter((i) => Number.isInteger(i) && i >= 0 && i < (b?.length || 0));
+  if (!b || !list.length) return null;
+  if (list.length === 1) return list[0];
+  const addressed = addressedFrontEdge({ ...lot, frontEdges: list });
+  if (addressed != null) return addressed;
+  const splays = splayEdges(b, list);
+  const pool = list.filter((i) => !splays.has(i));
+  const len = (i) => Math.hypot(b[(i + 1) % b.length].x - b[i].x, b[(i + 1) % b.length].y - b[i].y);
+  return (pool.length ? pool : list).reduce((a, c) => (len(c) < len(a) ? c : a));
+}

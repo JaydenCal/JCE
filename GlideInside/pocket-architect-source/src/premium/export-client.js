@@ -73,7 +73,7 @@ export async function coverImage(getViewer, { width = 1280, height = 800, maxCha
 }
 
 /** Build a file in this browser (development unlock only). Returns { blob, filename }. */
-export async function buildLocal(type, project, { config, catalogue, image = null, jspdfUrl, watermark = false, terms = null } = {}) {
+export async function buildLocal(type, project, { config, catalogue, image = null, jspdfUrl, watermark = false, terms = null, onSheet, onStage } = {}) {
   const { buildExport } = await import('./exporters/index.js');
   const file = await buildExport(type, project, {
     config,
@@ -81,6 +81,8 @@ export async function buildLocal(type, project, { config, catalogue, image = nul
     image,
     watermark: watermark === true,
     terms,
+    onSheet,
+    onStage,
     loadJsPDF: type === 'pdf' ? () => loadJsPDF(jspdfUrl) : undefined,
   });
   return { blob: new Blob([file.bytes], { type: file.mime }), filename: file.filename };
@@ -91,14 +93,18 @@ export async function buildLocal(type, project, { config, catalogue, image = nul
  * options: { api, token, devUnlock, config, catalogue, getViewer, save }
  * `save(blob, filename)` defaults to a browser download and can be replaced in tests.
  */
-export async function runExport(type, project, { api, token, devUnlock = false, config, catalogue, getViewer = null, save = downloadBlob, portalServer = false, watermark = false, terms = null } = {}) {
+export async function runExport(type, project, { api, token, devUnlock = false, config, catalogue, getViewer = null, save = downloadBlob, portalServer = false, watermark = false, terms = null, onStage = null } = {}) {
+  const stage = (t) => { try { onStage?.(t); } catch { /* progress is only a label */ } };
+  stage('Taking the 3D picture');
   const image = type === 'pdf' ? await coverImage(getViewer) : null;
+  stage('Gathering the site aerial');
   // The server cannot read this browser's stored aerial: send it with the PDF request so every site sheet prints on it (src/premium/aerial-payload.js).
   const aerial = type === 'pdf' && (portalServer || token) ? await aerialPayload(project).catch(() => null) : null;
-  // The server has no WebGL: a commercial or outbuilding plan set built there gets the 3D renders from this browser, drawn offscreen from the app's 3D scene.
-  const views3d = type === 'pdf' && (portalServer || token) && project?.mode === 'commercial' ? await import('./exporters/planset/views3d.js').then((m) => m.renderSetViews(project, { catalogue })).catch(() => null) : null;
+  // The server has no WebGL: a residential, commercial or outbuilding plan set built there gets the 3D renders from this browser, drawn offscreen from the app's 3D scene.
+  const views3d = type === 'pdf' && (portalServer || token) ? await import('./exporters/planset/views3d.js').then((m) => m.renderSetViews(project, { catalogue })).catch(() => null) : null;
   let file;
   let source;
+  stage('Building the file. Large plan sets can take up to a minute');
   if (portalServer && api?.portalExportFile) {
     // Free trial builder login: the server builds the file and decides the watermark from the account state.
     const body = { project: exportPayload(project) };
@@ -117,11 +123,15 @@ export async function runExport(type, project, { api, token, devUnlock = false, 
     source = 'server';
   } else if (devUnlock) {
     // Localhost with ?dev and no token: build in this browser so the exporters can be tried without a server.
-    file = await buildLocal(type, exportPayload(project), { config, catalogue, image, watermark, terms: terms || termsForExport() });
+    const levelled = type === 'pdf' ? await import('./levels-client.js').then((m) => m.withServerLevels(project)).catch(() => project) : project; // 1 m LiDAR levels, as the server build has them
+    // Progress per sheet and a turn for the page between sheets, as the preview has (src/premium/pdf-preview.js): the tab stays alive while the set is drawn.
+    const onSheet = async ({ n, total, phase }) => { stage(phase === 'prepare' ? 'Preparing the site images' : `Drawing sheet ${n} of ${total}`); await new Promise((r) => setTimeout(r, 0)); };
+    file = await buildLocal(type, exportPayload(levelled), { config, catalogue, image, watermark, terms: terms || termsForExport(), onSheet, onStage: stage });
     source = 'local';
   } else {
     throw new ApiError('NOT_ENTITLED', project?.mode === 'commercial' ? 'A Commercial Developer subscription is needed for exports.' : 'Your details are needed first, then exports are free.');
   }
+  stage('Starting the download');
   save(file.blob, file.filename);
   return { filename: file.filename, bytes: file.blob.size, source };
 }

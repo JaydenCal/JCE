@@ -23,6 +23,9 @@ import { isPhoneMode } from '../phone/mode.js';
 import { createHouseDrag } from './house-drag.js';
 import { clampOrbit, orbitLimits } from './camera-limits.js';
 
+const SLOW_BUILD_MS = 1000; // a model that takes longer than this to build is rebuilt once per burst of events, not once per event
+const SLOW_BUILD_WAIT_MAX_MS = 3000;
+
 const STYLE_ID = 'ps3d-style';
 const RAD = Math.PI / 180;
 const SUN_DIR = new THREE.Vector3(-0.45, 0.78, 0.65).normalize();
@@ -550,6 +553,7 @@ export function createViewer3D(element, store, { catalogue = null, adaptive = tr
   function rebuild() {
     clearTimeout(rebuildTimer);
     rebuildTimer = null;
+    showUpdating(false);
     const t0 = performance.now();
     let next;
     try {
@@ -635,7 +639,27 @@ export function createViewer3D(element, store, { catalogue = null, adaptive = tr
     clearTimeout(rebuildTimer);
     // Debounce regrading while dragging: a slow rebuild (large lot, many footprints) waits proportionally longer between runs.
     if (delay >= 100 && stats.buildMs > 150) delay = Math.min(600, Math.round(stats.buildMs * 1.5));
+    // A slow model (over a second to build): wait for the burst of events a house swap fires (placed, setbacks, overlays, contours) to finish
+    // and build once, instead of once per event. The note says the view is catching up, so the page never looks stuck.
+    if (stats.buildMs > SLOW_BUILD_MS) {
+      delay = Math.min(SLOW_BUILD_WAIT_MAX_MS, Math.max(delay, Math.round(stats.buildMs * 1.2)));
+      showUpdating(true);
+    }
     rebuildTimer = setTimeout(rebuild, delay);
+  }
+  let updatingNote = null;
+  function showUpdating(on) {
+    try {
+      if (on && !updatingNote) {
+        updatingNote = document.createElement('div');
+        updatingNote.setAttribute('role', 'status');
+        updatingNote.dataset.ps = 'viewer-updating';
+        updatingNote.textContent = 'Updating the 3D view...';
+        updatingNote.style.cssText = 'position:absolute;left:50%;bottom:64px;transform:translateX(-50%);padding:6px 12px;border-radius:999px;background:rgba(20,24,28,.82);color:#fff;font:600 12px system-ui,sans-serif;z-index:5;pointer-events:none';
+        rootEl.appendChild(updatingNote);
+      }
+      if (updatingNote) updatingNote.hidden = !on;
+    } catch { /* a courtesy */ }
   }
 
   // Camera ------------------------------------------------------------------------------------------
@@ -1145,7 +1169,17 @@ export function createViewer3D(element, store, { catalogue = null, adaptive = tr
   });
 
   // Snapshot ------------------------------------------------------------------------------------------
-  async function snapshot({ width = 1600, height = 1000, current = false, view = null } = {}) {
+  function jpegBlobOf(cv, quality) {
+    try {
+      const url = cv.toDataURL('image/jpeg', quality);
+      const bin = atob(url.slice(url.indexOf(',') + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: 'image/jpeg' });
+    } catch { return null; }
+  }
+  async function snapshot({ width = 1600, height = 1000, current = false, view = null, type = 'image/png', quality = 0.92 } = {}) {
+    // type 'image/jpeg' skips the slow PNG encode of a print size picture (the plan set 3D views): the renderer is opaque, so nothing is lost.
     // view: { azOff, elev } frames the whole lot and house from the street side, turned by azOff degrees and looking down at elev degrees (the plan set 3D views).
     const pending = [site.loading, site.wideLoading].filter(Boolean);
     if (pending.length) { await Promise.all(pending); await new Promise((r) => setTimeout(r, 80)); }
@@ -1174,7 +1208,9 @@ export function createViewer3D(element, store, { catalogue = null, adaptive = tr
     if (view) scene.traverse((o) => { if (o.userData?.label && o.visible) { o.visible = false; hiddenLabels.push(o); } }); // a print view carries no on screen labels
     renderer.render(scene, cam);
     for (const o of hiddenLabels) o.visible = true;
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    // A JPEG is read straight away with toDataURL (about 0.1 s at print size): canvas.toBlob is scheduled by the browser and was measured at 5 to 7 s
+    // per picture on the live site (02/12/2026), which is most of the plan set wait. PNG keeps toBlob (a large PNG encode would block the page).
+    const blob = type === 'image/jpeg' ? jpegBlobOf(canvas, quality) : await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', quality));
     renderer.setPixelRatio(prevRatio);
     renderer.setSize(prevSize.x, prevSize.y, false);
     sky.position.copy(camera.position);

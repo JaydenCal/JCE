@@ -17,6 +17,7 @@ import { trialBanner, handleBillingReturn } from './trial-ui.js';
 import { CONFIG } from '../../config.js';
 import { applyBrandTheme, clearBrandTheme, applyWhiteLabel } from '../theme-css.js';
 import { readPick } from '../builders.js';
+import { clearBuilderState } from '../session-clear.js';
 
 const TABS = [
   { id: 'houses', label: 'House designs', render: renderHouses },
@@ -53,7 +54,7 @@ export function mountPortal(root, { api = getPortalApi() } = {}) {
   const toSignIn = () => { clearBrandTheme(); history.replaceState(null, '', location.pathname + (params.get('client') ? '?client=1' : '') + pickSearch); setView(signInView({ api, client: !!params.get('client'), builder: pick.builder, role: pick.role, onSignedIn: start, goForgot: () => setView(forgotView({ api, goBack: toSignIn, goReset: (t) => setView(resetView({ api, token: t, goBack: toSignIn })) })) })); };
 
   async function signOut() {
-    await api.signOut();
+    try { await api.signOut(); } finally { clearBuilderState(); }
     me = null;
     toSignIn();
   }

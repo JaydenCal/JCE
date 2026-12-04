@@ -29,14 +29,14 @@ export function contourLines(lot) {
 
 // Contour interval ---------------------------------------------------------------------------------------------------------------
 /**
- * The finest contour interval (m) a sheet may use. Owner decision 18/11/2026: 0.5 m. Ground with less fall than this shows spot levels
+ * The finest contour interval (m) a sheet may use. Owner decision 30/11/2026: 0.25 m minor, 1.0 m major in the exported PDF plan sets only (was 0.5 m); the editor, viewer and 3D keep the service's 0.5 m and 2.0 m. Ground with less fall than this shows spot levels
  * instead of contours. Change this one constant and every sheet follows.
  */
-export const CONTOUR_FINEST_M = 0.5;
+export const CONTOUR_FINEST_M = 0.25;
 /** More levels than this inside the view steps the interval up one row. */
-export const MAX_CONTOUR_LEVELS = 40;
+export const MAX_CONTOUR_LEVELS = 45;
 const INTERVAL_ROWS = [
-  { upTo: 1.5, minor: 0.25, major: 1, decimals: 2 },
+  { upTo: 10, minor: 0.25, major: 1, decimals: 2 },
   { upTo: 5, minor: 0.5, major: 2, decimals: 1 },
   { upTo: 15, minor: 1, major: 5, decimals: 1 },
   { upTo: Infinity, minor: 2, major: 10, decimals: 0 },
@@ -108,7 +108,7 @@ function cropTerrain(t, bbox, padCells = 2) {
  * server stored. `bbox` (plan mm) limits the work to the view. A lot with contours but no grid falls back to the stored lines, unfiltered.
  * Output: [{ level, major, closed, pts: [{x, y}] }].
  */
-export function terrainContours(lot, { minor = 0.5, major = 2, bbox = null, smooth = true } = {}) {
+export function terrainContours(lot, { minor = 0.25, major = 1, bbox = null, smooth = true } = {}) {
   const t = lot?.terrain;
   if (t && Array.isArray(t.values) && t.values.length && t.cols > 1 && t.rows > 1 && fin(t.cellMm) && t.cellMm > 0) {
     const g = cropTerrain(t, bbox);
@@ -121,7 +121,7 @@ export function terrainContours(lot, { minor = 0.5, major = 2, bbox = null, smoo
  * Contours of any RL function `fn({x, y})` (plan mm) over `bbox`, sampled on a grid of `cellMm` (raised to stay under `maxNodes` a side).
  * Used for the design surface.
  */
-export function surfaceContours(fn, bbox, { minor = 0.5, major = 2, cellMm = 1000, maxNodes = 300 } = {}) {
+export function surfaceContours(fn, bbox, { minor = 0.25, major = 1, cellMm = 1000, maxNodes = 300 } = {}) {
   let cell = cellMm;
   while ((bbox.maxX - bbox.minX) / cell + 1 > maxNodes || (bbox.maxY - bbox.minY) / cell + 1 > maxNodes) cell *= 1.25;
   const cols = Math.max(2, Math.ceil((bbox.maxX - bbox.minX) / cell) + 1);
@@ -280,7 +280,7 @@ export function placeContourLabels(doc, field, lines, rect, { size = 5.6, spacin
   for (const design of [false, true]) {
     const mine = lines.filter((c) => !!c.design === design);
     const majors = mine.filter((c) => c.major);
-    const use = majors.length ? majors : mine;
+    const use = majors; // only the major contours are labelled, so the sheet stays clear
     for (const c of use) {
       // The visible stretches of the line as one chain of points with their distance along it.
       const chain = [];
@@ -488,8 +488,9 @@ export function outwardSpots(points, S) {
 
 /** "Levels are indicative ..." note for every sheet that carries levels. */
 export function levelsNote(lot, interval) {
-  const dem = `${lot?.state === 'QLD' ? 'Queensland' : 'NSW'} 5 m elevation model`;
-  return `Levels are indicative, interpolated from the ${dem}, not survey. Contours at ${fmtM(interval?.minor ?? 0.5)} m are an interpolation and show the fall only. A registered surveyor must confirm levels.`;
+  const es = lot?.provenance?.elevation?.elevationSource; // { kind: 'lidar-1m', label: 'Grafton 2010' } when the ground levels came from the 1 m LiDAR DEM
+  const dem = es?.kind === 'lidar-1m' ? `NSW LiDAR 1 m DEM (${es.label})` : `${lot?.state === 'QLD' ? 'Queensland' : 'NSW'} 5 m elevation model`;
+  return `Levels are indicative, interpolated from the ${dem}, not survey. Contours at ${fmtM(interval?.minor ?? 0.25)} m are an interpolation and show the fall only. A registered surveyor must confirm levels.`;
 }
 
 /** Legend entries [text, draw(doc, x, y)] for what the layer drew. Same shape the sheet legends use. */
@@ -533,7 +534,7 @@ export function drawGroundLayer(doc, { lot, levels, S, Si = null, rect, field, m
   const win = bbox || (Si ? G.bbox([{ x: rect.x0, y: rect.y0 }, { x: rect.x1, y: rect.y0 }, { x: rect.x1, y: rect.y1 }, { x: rect.x0, y: rect.y1 }].map(Si)) : G.bbox(lot.boundary));
   const view = { minX: win.minX, minY: win.minY, maxX: win.maxX, maxY: win.maxY };
   const { relief } = reliefOver(natural, view);
-  const iv = interval || (lot.terrain ? chooseInterval(relief) : { minor: Number(lot.contourInterval) > 0 ? Number(lot.contourInterval) : 0.5, major: 2.5, decimals: 1 });
+  const iv = interval || (lot.terrain ? chooseInterval(relief) : { minor: 0.25, major: 1, decimals: 2 });
   let lines = design ? surfaceContours(levels.design, view, { minor: iv.minor, major: iv.major }).map((c) => ({ ...c, design: true })) : terrainContours(lot, { minor: iv.minor, major: iv.major, bbox: view }).map((c) => ({ ...c, design: false }));
   if (design) lines = whereChanged(lines, natural, levels.design).map((c) => ({ ...c, design: true }));
   if (only) lines = lines.filter(only);

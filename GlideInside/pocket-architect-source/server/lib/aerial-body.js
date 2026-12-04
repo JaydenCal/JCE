@@ -5,7 +5,7 @@
 const DATA_URL = /^data:image\/(?:png|jpe?g);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 /** [{ image, extent: { x0, y0, x1, y1 }, attribution }] (at most `maxCount`, each under `maxEach` characters, together under `maxTotal`), or null. */
-export function cleanAerials(input, { maxEach = 2_600_000, maxTotal = 4_500_000, maxCount = 2 } = {}) {
+export function cleanAerials(input, { maxEach = 2_600_000, maxTotal = 6_500_000, maxCount = 3 } = {}) {
   const list = (Array.isArray(input) ? input : input ? [input] : []).slice(0, maxCount);
   const out = [];
   let total = 0;

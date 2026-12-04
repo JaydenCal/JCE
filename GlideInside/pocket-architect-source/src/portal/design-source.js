@@ -4,7 +4,8 @@
 //   says so, and the carousel falls back to it only for builder staff with an empty library (allowGlide).
 
 import { wantsGlide } from './design-mode.js';
-import { builderDesigns } from '../lotcard/designs.js';
+import { builderDesignsAsync } from '../lotcard/designs.js';
+import { registerHouseNames } from '../lotcard/house-name.js';
 
 export function createDesignSource({ api, me, params = new URLSearchParams(), clientLike = false } = {}) {
   let cache = null;
@@ -22,7 +23,9 @@ export function createDesignSource({ api, me, params = new URLSearchParams(), cl
   /** All designs, from the cache after the first call. A failed load is not cached. */
   function load({ force = false } = {}) {
     if (!cache || force) {
-      cache = fetchAll().catch((e) => { cache = null; throw e; });
+      // Every builder and library name is remembered as soon as it loads (also after an autosave restore), so Replace house can tell a hand typed
+      // house name such as "FISCHER" from a genuinely custom one, whichever designs the lot card ranks or leaves out.
+      cache = fetchAll().then((l) => { registerHouseNames((l || []).map((d) => d.name)); return l; }).catch((e) => { cache = null; throw e; });
     }
     return cache;
   }
@@ -30,6 +33,6 @@ export function createDesignSource({ api, me, params = new URLSearchParams(), cl
     load,
     invalidate() { cache = null; },
     /** The lot card provider: the cached designs ranked for the project's lot. */
-    async lotDesigns(project) { return builderDesigns(project, await load(), { allowGlide: !clientLike && me?.org?.internal === true }); },
+    async lotDesigns(project, opts = {}) { return (await builderDesignsAsync(project, await load(), { allowGlide: !clientLike && me?.org?.internal === true, ...opts })) || []; },
   };
 }

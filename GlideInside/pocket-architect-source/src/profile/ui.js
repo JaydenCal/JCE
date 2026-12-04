@@ -187,6 +187,9 @@ export function initProfileUi({ app, controller, policy, refs, store, config, ot
     try { r = await controller.saveNow(); } catch { r = null; }
     if (r && r.ok === false && r.code === 'DESIGN_LIMIT_REACHED') { saveText.textContent = 'Profile full'; openLimit(); return; }
     saveText.textContent = r && r.ok === false ? 'Not saved' : 'Saved';
+    // A visible confirmation (the button label alone is easy to miss): a toast, or the reason it was not saved.
+    if (r && r.ok === false) toast(controller.state.message || 'Not saved. Try again in a moment.', { kind: 'warn', timeout: 6000 });
+    else toast('Saved', { kind: 'ok', timeout: 2500 });
     clearTimeout(savedTimer);
     savedTimer = setTimeout(() => { saveText.textContent = 'Save design'; }, 2500);
   }

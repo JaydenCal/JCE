@@ -3,7 +3,7 @@
 import * as G from '../../../model/geometry.js';
 import { fallAcross, lotDimensions } from '../../../model/placement.js';
 import { scheduleData, levelsSorted } from '../shared.js';
-import { buildingRings, roadReserve, deriveDriveway, clearances, lotLabelLines, titleLotDp } from '../../../site/lotplan.js';
+import { buildingRings, roadReserve, deriveDriveway, deriveDriveways, drivewaysOff, clearances, lotLabelLines, titleLotDp } from '../../../site/lotplan.js';
 import { pavedSummary, extraPavedInLotM2 } from '../../../site/pavedways.js';
 import { northArrow, placeImage, imageInfo } from '../pdf.js';
 import { PHANTOM, PEN, TXT, clean, wrap, fit, ink, polygon, viewTitle, clippedPolyline, clipPolygon, labelOn, hatch, haloText, LabelField } from './kit.js';
@@ -363,7 +363,7 @@ export function drawAnalysis(doc, ctx) {
   confirm.push(['Bushfire attack level, flood, heritage and other overlays', 'Council or certifier']);
   confirm.push(['Easements, sewer and stormwater connection points, Before You Dig Australia plans', 'Surveyor and authorities']);
   confirm.push(['Registered survey: boundaries, levels, trees and existing structures', 'Registered surveyor']);
-  confirm.push(['Crossover location, width and levels; driveway grade', 'Council']);
+  if (!drivewaysOff(project)) confirm.push(['Crossover location, width and levels; driveway grade', 'Council']);
   confirm.push(['Structure, bracing and footings', 'Structural engineer']);
   table(doc, rx, y, [{ w: rw - 44, head: 'ITEM' }, { w: 44, head: 'WHO CONFIRMS' }], confirm.filter((r) => r[0]), { size: 7, lineH: 3.0, pad: 1.2 });
 }
@@ -375,10 +375,14 @@ export function areaFigures(project, roofM2 = null) {
   const data = scheduleData(project);
   const ground = levels[0];
   const footprint = (ground?.rooms || []).filter((r) => r.status !== 'demolish' && (!r.outdoor || r.roofed)).reduce((a, r) => a + G.polygonArea(r.polygon) / 1e6, 0);
-  const drive = project.site?.lot ? deriveDriveway(project) : null;
-  const inLot = drive?.ok && lot?.boundary?.length > 2 ? clipConvex(drive.polygon, lot.boundary) : drive?.ok ? drive.polygon : [];
-  const driveM2 = drive?.ok ? (inLot.length > 2 ? G.polygonArea(inLot) / 1e6 : 0) : 0;
-  const crossM2 = drive?.ok && drive.crossover?.polygon ? G.polygonArea(drive.crossover.polygon) / 1e6 : 0;
+  const drives = project.site?.lot ? deriveDriveways(project) : []; // one per garage door facing the street
+  let driveM2 = 0;
+  let crossM2 = 0;
+  for (const drive of drives) {
+    const inLot = lot?.boundary?.length > 2 ? clipConvex(drive.polygon, lot.boundary) : drive.polygon;
+    driveM2 += inLot.length > 2 ? G.polygonArea(inLot) / 1e6 : 0;
+    crossM2 += drive.crossover?.polygon ? G.polygonArea(drive.crossover.polygon) / 1e6 : 0;
+  }
   const total = data.totals.reduce((a, t) => a + t.indoor, 0);
   const outdoor = data.totals.reduce((a, t) => a + t.outdoor, 0);
   const garage = data.rooms.filter((r) => r.type === 'Garage').reduce((a, r) => a + r.area, 0);

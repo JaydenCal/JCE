@@ -14,6 +14,7 @@
 import * as G from '../model/geometry.js';
 import { lotOf } from '../model/placement.js';
 import { roadReserve, garageDoor, buildingRings, filletPath, circumradius } from './lotplan.js';
+import { drivewaysOff } from './driveway-switch.js';
 import { boolean, holeFree, clipTo, cleanRing } from '../commercial/catalogue/pavements/polybool.js';
 import { polyArea } from '../commercial/catalogue/pavements/geom.js';
 
@@ -81,7 +82,8 @@ function clean(w) {
 /** The drawn ways on the project, cleaned. */
 export function getWays(project) {
   const list = project?.site?.paved;
-  return Array.isArray(list) ? list.map((w) => fence(project, clean(w))).filter(Boolean) : [];
+  const off = drivewaysOff(project); // the Driveway switch is OFF: a drawn driveway (and its crossover) is not shown or counted anywhere
+  return Array.isArray(list) ? list.map((w) => fence(project, clean(w))).filter((w) => w && !(off && w.kind === 'driveway')) : [];
 }
 
 /** How far from the lot (mm) a point of a drawn way may be before it counts as a stray point (50 m: a way is kept inside its lot, so anything further out is a stray). */

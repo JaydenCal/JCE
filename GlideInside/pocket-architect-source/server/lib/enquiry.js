@@ -6,6 +6,7 @@
 import { HttpError } from './http.js';
 import { migrate, validate } from '../../src/model/schema.js';
 
+export const FREE_IP_PER_HOUR = 60;
 export const NEEDS = ['engineering', 'da', 'both', 'callback', 'planset']; // CONCIERGE: 'callback' added (call back request from the website assistant)
 const NEED_TEXT = { engineering: 'Engineering', da: 'DA plans', both: 'Engineering and DA plans', callback: 'Call back request', planset: 'Free plan set' };
 const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0, 1, I or O: easy to read out
@@ -163,11 +164,12 @@ export async function handleEnquiry({ body, request, store, config, fetchImpl, n
   const free = enquiry.need === 'planset' && enquiry.source === 'planset-free';
   // A free plan set lead is never refused for the per email daily limit: the same email and design within a day is recorded once instead.
   const byEmail = free ? 0 : await store.hitRate(`enquiry:email:${enquiry.email}`, 86400, t);
-  if (free) {
-    const seen = await store.hitRate(`enquiry:dup:${enquiry.email}:${String(enquiry.projectName).toLowerCase().slice(0, 80)}`, 86400, t);
-    if (byIp <= 5 && seen > 1) return { ok: true, reference: /^GI-[A-Z2-9]{5}$/.test(fixedRef || '') ? fixedRef : randomRef(), emailed: false, duplicate: true };
-  }
-  if (byIp > 5 || byEmail > 3) throw new HttpError('RATE_LIMITED', 'You have sent several requests already. Please wait before sending another.', { retryAfter: 3600 });
+  // The dedupe counter is only READ here (amount 0) and only counted once the row is saved below, so a request that failed before or during the
+  // save (D1 error, Worker cancelled by a client timeout) is not taken for a duplicate when the browser retries or flushes its queue.
+  const dupKey = free ? `enquiry:dup:${enquiry.email}:${String(enquiry.projectName).toLowerCase().slice(0, 80)}` : null;
+  if (free && (await store.hitRate(dupKey, 86400, t, 0)) > 0) return { ok: true, reference: /^GI-[A-Z2-9]{5}$/.test(fixedRef || '') ? fixedRef : randomRef(), emailed: false, duplicate: true };
+  // Phones on a mobile carrier share one public IP (carrier grade NAT), so ad traffic could hit 5 an hour and lose real leads: a free plan set lead gets a much higher per IP allowance.
+  if (byIp > (free ? FREE_IP_PER_HOUR : 5) || byEmail > 3) throw new HttpError('RATE_LIMITED', 'You have sent several requests already. Please wait before sending another.', { retryAfter: 3600 });
   const reference = /^GI-[A-Z2-9]{5}$/.test(fixedRef || '') ? fixedRef : randomRef(); // CONCIERGE: a fixed reference makes a replayed submit idempotent
   const projectJson = enquiry.project ? JSON.stringify({ ...enquiry.project, site: { ...enquiry.project.site, underlay: null } }) : null;
   const emailOn = !!config.resendApiKey;
@@ -183,6 +185,7 @@ export async function handleEnquiry({ body, request, store, config, fetchImpl, n
     projectJson: projectJson && projectJson.length <= 1_800_000 ? projectJson : null, pdfBytes: enquiry.pdfBase64 ? Math.floor((enquiry.pdfBase64.length * 3) / 4) : 0,
     consent: true, emailStatus: emailOn ? 'pending' : 'not_configured',
   });
+  if (dupKey) { try { await store.hitRate(dupKey, 86400, t); } catch { /* the lead is saved; a repeat may be saved twice */ } }
   if (enquiry.pdfBase64) {
     try {
       await store.saveEnquiryPdf(reference, enquiry.pdfBase64);

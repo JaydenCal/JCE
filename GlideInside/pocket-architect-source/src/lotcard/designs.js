@@ -4,8 +4,9 @@
 //   Public app:     the template designs (house, granny flat, duplex).
 // A design is { id, name, project, fit? }. Pure apart from the optional catalogue call.
 
-import { rankDesigns } from '../portal/fit.js';
+import { rankDesigns, rankDesignsAsync } from '../portal/fit.js';
 import { lotOf } from '../model/placement.js';
+import { registerHouseNames } from './house-name.js';
 
 export const PUBLIC_TEMPLATE_IDS = [
   'house_single', 'house_double', 'granny_flat', 'duplex',
@@ -27,6 +28,13 @@ export function rankFor(project, designs) {
   return rankDesigns(designs, env);
 }
 
+/** rankFor without blocking the page: ranks a design at a time, yielding between slices. */
+export async function rankForAsync(project, designs, opts = {}) {
+  const env = envelopeOfProject(project);
+  if (!env) return designs.map((d) => ({ ...d, fit: null }));
+  return rankDesignsAsync(designs, env, opts);
+}
+
 /**
  * The builder's own designs, ranked for the lot. Builder staff with an empty library fall back to the Glide Inside library so the
  * carousel is never blank; a client login never sees the Glide library (allowGlide false), only the builder's designs.
@@ -34,6 +42,12 @@ export function rankFor(project, designs) {
 export function builderDesigns(project, all, { allowGlide = true } = {}) {
   const mine = all.filter((d) => d.group === 'builder');
   return rankFor(project, mine.length || !allowGlide ? mine : all.filter((d) => d.group === 'glide'));
+}
+
+/** builderDesigns, ranked in slices. Resolves null when cancelled. */
+export function builderDesignsAsync(project, all, { allowGlide = true, ...opts } = {}) {
+  const mine = all.filter((d) => d.group === 'builder');
+  return rankForAsync(project, mine.length || !allowGlide ? mine : all.filter((d) => d.group === 'glide'), opts);
 }
 
 export function publicDesigns(catalogue, project) {
@@ -69,7 +83,9 @@ export const pagerText = (designs, i, placedName = '') => (!designs.length ? '' 
  */
 export async function designsFor({ catalogue, project, provider = null }) {
   const list = provider ? await provider(project) : publicDesigns(catalogue, project);
-  return Array.isArray(list) ? list : [];
+  const out = Array.isArray(list) ? list : [];
+  registerHouseNames(out.map((d) => d.name));
+  return out;
 }
 
 export const stepIndex =(n, i, dir) => (!n ? 0 : i < 0 ? (dir > 0 ? 0 : n - 1) : (((i + dir) % n) + n) % n);

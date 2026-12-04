@@ -9,7 +9,7 @@ export const WEB_HALF = 20037508.342787;
 export const STANDARD_SCHEME = Object.freeze({ originX: -WEB_HALF, originY: WEB_HALF, tileSize: 256, res0: 156543.03392800014, minLevel: 0, maxLevel: 20, resolutions: null });
 export const MIN_ZOOM = 10; // the proxy never serves levels coarser than this
 export const MAX_ZOOM = 20;
-export const TARGET_GROUND_RES = 0.3; // metres per pixel on the ground for small lots
+export const TARGET_GROUND_RES = 0.14; // metres per pixel on the ground for small lots (12/2026: was 0.3; level 20 is about 0.13 m in NSW, sharper than the 0.2 m export)
 export const DEFAULT_MAX_TILES = 64;
 
 /** Resolution (web metres per pixel) of a level, or null when the scheme has no such level. */

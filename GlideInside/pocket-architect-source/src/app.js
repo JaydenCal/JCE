@@ -41,7 +41,7 @@ import { openTitleBlockForm, getLogo } from './ui/titleblock.js';
 import { TOOL_DEFS, DOOR_FAMILY, KIND_LABEL } from './editor2d/tools-meta.js';
 import { track, isStandalonePage } from './ui/analytics.js';
 import { initGoogleAnalytics, watchDesignStarted } from './ui/ga.js';
-import { designTypeOf, changeDesignType, applyDesignType } from './ui/design-type.js';
+import { designTypeOf, changeDesignType, applyDesignType, buildDesignType } from './ui/design-type.js';
 import { createAerialSourceButton } from './ui/aerial-source.js';
 import { backTarget, backLabel } from './ui/back-target.js';
 import { startView, readLastView } from './ui/view-mode.js';
@@ -260,12 +260,39 @@ async function main() {
       templates: templatesOf(catalogue).filter((t) => t.id !== 'blank'),
       hasEdits: hasEdits(),
       designName: store.project.name,
-      onPick: loadTemplate,
-      onBlank: loadBlank,
+      onPick: async (t) => { await keepCurrent(); return loadTemplate(t); },
+      onBlank: async () => { await keepCurrent(); loadBlank(); },
       onSaveCopy: () => saveDesign(store),
       currentType: designTypeOf(store.project),
-      onDesignType: (id) => changeDesignType(store, id, catalogue).then((ok) => ok && track('ps_design_type', { id })),
+      onDesignType: (id) => startNewOfType(id),
     });
+  }
+
+  // "New" starts a separate design: the current one stays saved (to the person's profile when signed in) and is never turned into the new one.
+  async function keepCurrent() {
+    if (!hasEdits() || store.readOnly) return;
+    const ctrl = profiles?.controller;
+    if (ctrl?.state?.status !== 'in') return; // signed out: the picker already asked, and Save a copy is offered
+    const name = store.project.name || 'Your design';
+    let r = null;
+    try { r = await ctrl.saveNow(); } catch { r = null; }
+    if (r && r.ok !== false) toast(`Saved "${name}" to your profile. Starting a new design.`, { kind: 'ok' });
+  }
+
+  /** A new design of a generic type (House, Granny flat, Duplex, Shed): a fresh project, not the current one changed in place. */
+  async function startNewOfType(typeId) {
+    await keepCurrent();
+    let next;
+    try {
+      next = buildDesignType(createProject({ name: 'Untitled design' }), typeId, catalogue);
+    } catch (e) {
+      toast(e?.message || 'That design type could not be loaded.', { kind: 'error' });
+      return false;
+    }
+    if (!replaceProject(next)) return false;
+    track('ps_design_type', { id: typeId, fresh: true });
+    toast('New design started.', { kind: 'ok' });
+    return true;
   }
 
   function openFile() {

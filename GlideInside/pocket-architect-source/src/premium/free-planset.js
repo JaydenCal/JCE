@@ -61,7 +61,21 @@ export function leadBody(lead, project, { now = () => new Date() } = {}) {
   };
 }
 
-/** Details remembered in this browser, so a second design is prefilled and the same design is not asked for again. */
+/**
+ * Suburb of the CURRENT lot, from the lot itself (never from an earlier design). Uses lot.suburb, else the text before the state code in the address
+ * ("12 Smith St, Calala NSW 2340" gives "Calala"). Returns '' when the lot has none.
+ */
+export function suburbOfLot(project) {
+  const lot = project?.site?.lot || {};
+  if (lot.suburb) return String(lot.suburb).trim();
+  const addr = String(lot.address || '');
+  const m = /,\s*([^,]+?)\s+(?:NSW|QLD|VIC|SA|WA|TAS|NT|ACT)\b/i.exec(addr);
+  if (m) return m[1].trim();
+  const parts = addr.split(',').map((x) => x.trim()).filter(Boolean);
+  return parts.length > 1 ? parts[1].replace(/\s+(?:NSW|QLD|VIC|SA|WA|TAS|NT|ACT)\b.*$/i, '').trim() : '';
+}
+
+/** Details remembered in this browser, so a later design is not asked for them again. Address and suburb are never stored: they come from the current lot. */
 export function rememberedLead(storage = (() => { try { return globalThis.localStorage; } catch { return null; } })()) {
   try { return JSON.parse(storage?.getItem(KEY) || 'null') || null; } catch { return null; }
 }
@@ -69,8 +83,14 @@ export function rememberLead(lead, projectId, storage = (() => { try { return gl
   try {
     const cur = rememberedLead(storage) || {};
     const projects = [...new Set([...(cur.projects || []), projectId].filter(Boolean))].slice(-20);
-    storage?.setItem(KEY, JSON.stringify({ name: lead.name, email: lead.email, suburb: lead.suburb, projects }));
+    storage?.setItem(KEY, JSON.stringify({ name: lead.name, email: lead.email, timeframe: lead.timeframe || cur.timeframe || '', ownership: lead.ownership || cur.ownership || '', designType: lead.designType || cur.designType || '', consentText: lead.consentText || cur.consentText || '', consentAt: cur.consentAt || new Date().toISOString(), projects }));
   } catch { /* not remembered */ }
+}
+const wellFormed = (m) => !!m && String(m.name || '').trim() && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(m.email || '').trim());
+/** The details to put in the form: the signed in or saved profile first, then this browser's remembered lead. Suburb comes from the current lot. */
+export function formPrefill(project, { profile = null, storage } = {}) {
+  const mem = rememberedLead(storage) || {};
+  return { name: String(profile?.name || mem.name || ''), email: String(profile?.email || mem.email || ''), suburb: suburbOfLot(project), timeframe: mem.timeframe || '', ownership: mem.ownership || '' };
 }
 /**
  * A small queue of leads the server did not take (network error, a 4xx or a 429). They are kept in this browser, tried again on the next load or
@@ -99,13 +119,45 @@ export async function flushLeadQueue(send, storage = defStorage()) {
   writeQueue(left, storage);
   return left.length;
 }
-export const alreadyGave = (projectId, storage) => !!projectId && !!rememberedLead(storage)?.projects?.includes(projectId);
+/**
+ * The one place a free plan set lead is sent, for desktop and phone alike. Sends with send(body), waits for the answer, tries once more after a short
+ * pause when the failure could be temporary (network, timeout, 429, 5xx), and treats "saved but the notification email failed" as saved.
+ * Never throws: when the server did not take it the lead is kept in this browser (queueLead) and sent again on the next page load.
+ * Resolves { saved, queued, attempts, error }.
+ */
+export async function saveLeadWithRetry(body, send, { storage = defStorage(), wait = (ms) => new Promise((r) => setTimeout(r, ms)), retryDelayMs = 900, report = null } = {}) {
+  let error = null;
+  let attempts = 0;
+  for (; attempts < 2;) {
+    attempts += 1;
+    try { await send(body); return { saved: true, queued: false, attempts, error: null }; } catch (e) {
+      if (e?.code === 'EMAIL_FAILED' || e?.details?.saved === true) return { saved: true, queued: false, attempts, error: null }; // stored; only the notification email failed
+      error = e;
+      const status = Number(e?.status) || 0;
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) break; // the server refused this lead; sending it again cannot help
+      if (attempts < 2) await wait(retryDelayMs);
+    }
+  }
+  try { queueLead(body, storage); } catch { /* not kept */ }
+  try { report?.({ code: error?.code || 'ERROR', status: Number(error?.status) || 0, message: String(error?.message || '').slice(0, 200) }); } catch { /* reporting never blocks */ }
+  return { saved: false, queued: true, attempts, error };
+}
+/** "You will not be asked again": once one lead was saved in this browser (or profile), later designs skip the form. The project id is kept for old callers. */
+export const alreadyGave = (_projectId, storage, { profile = null } = {}) => { const m = rememberedLead(storage); return wellFormed(m) && !!m.consentAt && m.timeframe !== undefined && !!(m.projects?.length || profile); };
+/** A lead for a later design built from the stored one, with the CURRENT lot's suburb. Null when the stored lead cannot make a valid one. */
+export function reusedLead(project, { storage, surface = 'desktop' } = {}) {
+  const m = rememberedLead(storage);
+  if (!wellFormed(m)) return null;
+  const lead = { name: m.name, email: m.email, suburb: suburbOfLot(project) || 'Not given', timeframe: m.timeframe, ownership: m.ownership, designType: designKindOf(project), consentText: m.consentText || consentText(), builder: null, consent: true, surface };
+  return leadProblems(lead).length ? null : lead;
+}
 
 /** The desktop dialog: the short form, then the download, then the quote line. `submit(lead)` resolves { filename }; `orderEngineering()` opens the order path. */
 export function openFreePlanSet({ layer, project, submit, orderEngineering = null, fileLabel = 'plan set', surface = 'desktop' } = {}) {
   const isSet = fileLabel === 'plan set';
   const getLabel = isSet ? GET_LABEL : 'Download my file, free';
-  const mem = rememberedLead() || {};
+  const prof = (() => { try { return globalThis.window?.__ps?.profiles?.controller?.state?.profile || null; } catch { return null; } })();
+  const mem = formPrefill(project, { profile: prof });
   const field = (name, label, attrs = {}) => {
     const input = el('input', { id: `fps-${name}`, class: 'psp-input', type: attrs.type || 'text', autocomplete: attrs.autocomplete || 'off', maxlength: '120', value: mem[name] || '', required: true });
     return { input, row: el('div', { class: 'psp-field', style: { display: 'grid', gap: '4px', marginBottom: '10px' } }, el('label', { for: `fps-${name}` }, label), input) };

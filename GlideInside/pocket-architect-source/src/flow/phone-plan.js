@@ -1,6 +1,6 @@
 // The lot plan with the house on it, as one SVG string, for the plan side of the phone Check it step.
 import { lotMapSvg } from './lot-map.js';
-import { deriveDriveway } from '../site/lotplan.js';
+import { deriveDriveways } from '../site/lotplan.js';
 
 const pts = (a) => a.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(' ');
 
@@ -8,7 +8,7 @@ export function planWithHouseSvg(project, { aerial = null } = {}) {
   let s = lotMapSvg(project, { aerial });
   if (!s) return '';
   let add = '';
-  try { const d = deriveDriveway(project); if (d?.ok) add += `<polygon points="${pts(d.polygon)}" fill="#9a9da3" stroke="#6b6f76" stroke-width="40" opacity="0.95"/>`; } catch { /* no driveway */ }
+  try { for (const d of deriveDriveways(project)) add += `<polygon points="${pts(d.polygon)}" fill="#9a9da3" stroke="#6b6f76" stroke-width="40" opacity="0.95"/>`; } catch { /* no driveway */ }
   const ground = [...(project.levels || [])].sort((a, b) => a.elevation - b.elevation)[0];
   for (const r of ground?.rooms || []) {
     if (r.status === 'demolish' || !r.polygon?.length) continue;

@@ -7,13 +7,14 @@
 // and the project is left as it was. The functions mutate the project they are given (call them inside store.apply to get one undo step).
 
 import * as G from '../model/geometry.js';
-import { deriveDriveway, storedDriveway, setStoredDriveway, MAX_DRIVE_PIS, roadReserve, nearestOnBuilding, buildingRings } from './lotplan.js';
+import { drivewaysOff, deriveDriveway, storedDriveway, setStoredDriveway, MAX_DRIVE_PIS, roadReserve, nearestOnBuilding, buildingRings } from './lotplan.js';
 import { lotOf } from '../model/placement.js';
 
 const round = (q) => ({ x: Math.round(q.x), y: Math.round(q.y) });
 
 /** What the editor needs to know: { ok, reason, manual, d, pis, edited, routed, radiusM, widthMm, endOffsetMm }. */
 export function driveEditState(project) {
+  if (drivewaysOff(project)) return { ok: false, reason: 'off', d: null, canDraw: false }; // the Driveway switch is OFF
   let d = null;
   try { d = deriveDriveway(project); } catch { d = null; }
   if (!d) return { ok: false, reason: 'no_driveway', d: null, canDraw: canDraw(project) };
@@ -83,6 +84,7 @@ export function deleteDrawnDriveway(project) {
 /** The reason a driveway cannot be edited, in plain words, or '' when it can. */
 export function driveEditBlock(state) {
   if (state.ok) return '';
+  if (state.reason === 'off') return 'The Driveway switch is off, so no driveway is drawn. Switch it on to bring the driveway back.';
   if (state.canDraw) return DRAW_HINT;
   if (state.reason === 'manual') return 'This driveway was drawn with the Road or pavement tool. Edit its points with that tool, or delete it to go back to the automatic driveway.';
   if (state.reason === 'door_faces_away') return 'The garage door faces away from the street and there is no room to route the driveway round the house.';

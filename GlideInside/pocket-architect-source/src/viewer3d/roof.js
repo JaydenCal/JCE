@@ -165,6 +165,11 @@ export function buildLevelRoof(opts) {
     else if (abut('v+') && !abut('v-')) hs = 1;
     else if (free('v+') && !free('v-')) hs = -1;
     else if (free('v-') && !free('v+')) hs = 1;
+    // A skillion that names its high side (roof.highSide n, s, e or w: a shed's roller door wall) takes it, unless it adjoins another roof.
+    if (type === 'skillion' && opts.roof.highSide && !abut('v-') && !abut('v+')) {
+      if (edgeOf['v-'] === opts.roof.highSide) hs = -1;
+      else if (edgeOf['v+'] === opts.roof.highSide) hs = 1;
+    }
 
     let gabletInfo = null;
     if (type === 'hip') {

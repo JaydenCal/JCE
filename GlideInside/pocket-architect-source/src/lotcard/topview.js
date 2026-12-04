@@ -9,7 +9,7 @@
 import { h, clear } from '../ui/dom.js';
 import { snapMove, moveWarnings, turnRing, shiftRing, boxCentre, inside, turnSnap, turnStep, ringAngle } from './topview-move.js';
 import { lotOf, houseCentre } from '../model/placement.js';
-import { buildingRings, deriveDriveway } from '../site/lotplan.js';
+import { buildingRings, deriveDriveways } from '../site/lotplan.js';
 import { fitFacts } from '../site/fit-advice.js';
 import { extraWays } from '../site/pavedways.js';
 import { schemeColours } from '../model/colour-schemes.js';
@@ -50,9 +50,9 @@ export function baseScene(project, shapes, labels, what) {
 /** Housing lot: the lot, setback line, driveway and the house roof. */
 export function housingScene(project) {
   const shapes = [];
-  let dw = null;
-  try { dw = deriveDriveway(project); } catch { dw = null; }
-  if (dw?.ok) for (const poly of [dw.polygon, dw.crossover?.polygon]) if (poly) shapes.push({ kind: 'driveway', ring: ringPts(poly) });
+  let dws = [];
+  try { dws = deriveDriveways(project); } catch { dws = []; } // one per garage door facing the street
+  for (const dw of dws) for (const poly of [dw.polygon, dw.crossover?.polygon]) if (poly) shapes.push({ kind: 'driveway', ring: ringPts(poly) });
   try { for (const e of extraWays(project)) for (const pc of e.geom.pieces) shapes.push({ kind: 'driveway', ring: ringPts(pc.ring) }); } catch { /* none */ } // other drawn driveways and roads
   const roof = schemeColours(project)?.roof || '#6b7178';
   const rings = buildingRings(project).map(ringPts).filter((r) => r.length >= 3);

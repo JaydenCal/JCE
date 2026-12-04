@@ -5,7 +5,8 @@
 // Pure and Node compatible. No dashes in text.
 
 import * as G from '../../model/geometry.js';
-import { deriveDriveway, clearances, boundaryDims } from '../../site/lotplan.js';
+import { deriveDriveway, deriveDriveways, drivewaysOff, clearances, boundaryDims } from '../../site/lotplan.js';
+import { primaryFrontEdge } from '../../site/frontage.js';
 import { siteAreaOf } from '../exporters/eng/area.js';
 import { readEarthworks } from './earthworks-adapter.js';
 import { councilRules, metres, citation, NOT_FOUND } from './council.js';
@@ -33,11 +34,12 @@ export function distanceToStreetM(project) {
   } catch { return null; }
 }
 
-/** Width (m) of the street frontage: the sum of the front edges. */
+/** Width (m) of the street frontage: the primary front edge (never a corner splay; the same edge as the lot panel and the plans). */
 export function frontageM(lot) {
   const dims = boundaryDims(lot);
   const idx = Array.isArray(lot?.frontEdges) ? lot.frontEdges : [];
-  const v = idx.map((i) => dims[i]?.lengthM || 0).reduce((a, b) => a + b, 0);
+  const prim = idx.length > 1 ? primaryFrontEdge(lot) : null;
+  const v = (prim != null ? [prim] : idx).map((i) => dims[i]?.lengthM || 0).reduce((a, b) => a + b, 0);
   return v > 0 ? Math.round(v * 10) / 10 : null;
 }
 
@@ -132,16 +134,18 @@ export function estimateSiteCosts(project, opts = {}) {
   // Driveway and crossover --------------------------------------------------------------------------------------------
   let driveLengthM = 0; let driveWidthM = null;
   try {
-    const dw = deriveDriveway(project);
-    if (dw?.ok) {
-      const total = G.polygonArea(dw.polygon) / 1e6;
-      const cross = dw.crossover?.polygon?.length > 2 ? G.polygonArea(dw.crossover.polygon) / 1e6 : 0;
-      driveLengthM = Math.round(dw.lengthMm / 100) / 10;
+    const dws = deriveDriveways(project); // one per garage door facing the street
+    if (dws.length) {
+      const dw = dws[0];
+      let total = 0; let cross = 0;
+      for (const d of dws) { total += G.polygonArea(d.polygon) / 1e6; cross += d.crossover?.polygon?.length > 2 ? G.polygonArea(d.crossover.polygon) / 1e6 : 0; }
+      driveLengthM = Math.round(dws.reduce((a, d) => a + d.lengthMm, 0) / 100) / 10;
       driveWidthM = dw.widthMm / 1000;
       const body = Math.max(0, total - cross);
-      if (body > 0) add('drive_slab', 'Driveway', body, 'm2', `About ${driveLengthM} m long, ${Math.round(dw.widthMm) / 1000} m wide, including the crossover run.`);
-      if (cross > 0) add('crossover', 'Kerb crossover', cross, 'm2', 'The council sets the standard and any fee.');
-    } else assumptions.push('No driveway is drawn, so no driveway or crossover is included.');
+      const many = dws.length > 1;
+      if (body > 0) add('drive_slab', many ? `Driveways (${dws.length})` : 'Driveway', body, 'm2', many ? `About ${driveLengthM} m long in all, one driveway for each garage door, including the crossover runs.` : `About ${driveLengthM} m long, ${Math.round(dw.widthMm) / 1000} m wide, including the crossover run.`);
+      if (cross > 0) add('crossover', many ? `Kerb crossovers (${dws.length})` : 'Kerb crossover', cross, 'm2', 'The council sets the standard and any fee.');
+    } else assumptions.push(drivewaysOff(project) ? 'The Driveway switch is off, so no driveway or crossover is included.' : 'No driveway is drawn, so no driveway or crossover is included.');
   } catch { assumptions.push('The driveway could not be read, so none is included.'); }
 
   // Services by distance from the street --------------------------------------------------------------------------------

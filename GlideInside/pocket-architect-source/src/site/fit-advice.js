@@ -9,7 +9,7 @@
 // The envelope is indicative and council decides, so the words are "fits" and "meets the setbacks", never an approval.
 
 import * as G from '../model/geometry.js';
-import { lotOf, envelopeOf, classifyEdges, checkSetbacks, houseCentre, rotateHouse, translateHouse } from '../model/placement.js';
+import { lotOf, envelopeOf, classifyEdges, primaryFront, checkSetbacks, houseCentre, rotateHouse, translateHouse } from '../model/placement.js';
 import { buildingHull, orientedBox, clearances, garageDoor, deriveDriveway, inwardNormalOf } from './lotplan.js';
 import { terrainAt } from './model.js';
 import { settleSiteItems } from './site-items.js';
@@ -57,7 +57,7 @@ export function buildableArea(project) {
 
 /** The street frame of the lot: u along the frontage, n into the lot, right hand side as seen from the street. Null with no frontage. */
 function streetFrame(lot) {
-  const front = classifyEdges(lot).find((e) => e.kind === 'front');
+  const front = primaryFront(classifyEdges(lot));
   if (!front) return null;
   const n = inwardNormalOf(lot, front.index);
   return { front, n, u: G.norm(G.sub(front.b, front.a)), right: { x: -n.y, y: n.x }, mid: G.lerp(front.a, front.b, 0.5) };

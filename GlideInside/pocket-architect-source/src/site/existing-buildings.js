@@ -76,3 +76,26 @@ export function pointInExisting(e, pt) {
   }
   return inside;
 }
+
+/** Separating axis test for two convex polygons (points {x,y}). True when they overlap. */
+function convexOverlap(a, b) {
+  for (const poly of [a, b]) {
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i];
+      const q = poly[(i + 1) % poly.length];
+      const nx = q.y - p.y;
+      const ny = p.x - q.x;
+      let minA = Infinity; let maxA = -Infinity; let minB = Infinity; let maxB = -Infinity;
+      for (const v of a) { const d = v.x * nx + v.y * ny; if (d < minA) minA = d; if (d > maxA) maxA = d; }
+      for (const v of b) { const d = v.x * nx + v.y * ny; if (d < minB) minB = d; if (d > maxB) maxB = d; }
+      if (maxA < minB || maxB < minA) return false;
+    }
+  }
+  return true;
+}
+
+/** The existing buildings a footprint (plan mm points) overlaps, each treated as `marginMm` bigger all round. Hull points are used, so the test is a safe one. */
+export function existingHitBy(project, hull, marginMm = 0) {
+  if (!Array.isArray(hull) || hull.length < 3) return [];
+  return existingBuildingsOf(project).filter((e) => convexOverlap(hull, existingPoly({ ...e, widthMm: e.widthMm + 2 * marginMm, depthMm: e.depthMm + 2 * marginMm })));
+}

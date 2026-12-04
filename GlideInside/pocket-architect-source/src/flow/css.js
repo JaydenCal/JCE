@@ -12,9 +12,12 @@ export const FLOW_CSS = `
 .gf-root button:focus-visible,.gf-root input:focus-visible,.gf-root select:focus-visible{outline:2px solid var(--gf-acc);outline-offset:2px}
 .gf-head{display:flex;align-items:center;gap:16px;padding:10px 20px;background:var(--gf-panel);border-bottom:1px solid var(--gf-border)}
 .gf-brand{font-weight:700;letter-spacing:.02em;white-space:nowrap}
-.gf-prog{display:flex;flex:1;gap:4px;margin:0;padding:0;list-style:none;justify-content:center;min-width:0}
-.gf-prog li{display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;color:var(--gf-muted);font-weight:600;white-space:nowrap}
-.gf-prog li button{all:unset;display:flex;align-items:center;gap:8px;cursor:pointer;border-radius:999px}
+/* The step bar is a grid of equal columns, so the step buttons stay where they are whichever step is current (they used to be centred flex items whose widths
+   changed with the label and the state, so every step jumped sideways on a smaller window). Labels shorten with an ellipsis, never wrap or push. */
+.gf-prog{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);flex:1 1 0;gap:4px;margin:0;padding:0;list-style:none;min-width:0;max-width:760px;margin-inline:auto}
+.gf-prog li{display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;color:var(--gf-muted);font-weight:600;white-space:nowrap;min-width:0;overflow:hidden;min-height:34px}
+.gf-prog li button{all:unset;display:flex;align-items:center;gap:8px;cursor:pointer;border-radius:999px;min-width:0;max-width:100%}
+.gf-lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .gf-prog li button:focus-visible{outline:2px solid var(--gf-acc);outline-offset:3px}
 .gf-prog li[data-state="todo"] button{cursor:default}
 .gf-num{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;border:2px solid var(--gf-border);font-size:12px;flex:none}
@@ -129,6 +132,12 @@ export const FLOW_CSS = `
 .gf-typecard[aria-pressed="true"]{border-color:var(--gf-acc);box-shadow:0 0 0 3px var(--gf-acc-soft)}
 .gf-typecard-b{padding:12px 14px;display:flex;flex-direction:column;gap:6px}
 .gf-typecard-s{color:var(--gf-muted);font-size:13px}
+@media (max-width:1439.98px){
+ .gf-head{gap:10px;padding:8px 14px}
+ .gf-prog li{padding:4px 6px;gap:6px;font-size:13px}
+ .gf-prog li button{gap:6px}
+ .gf-skip,.gf-help{flex:none}
+}
 @media (max-width:900px){
  .gf-grid,.gf-place,.gf-check{grid-template-columns:minmax(0,1fr)}
  .gf-place--fit{grid-template-rows:auto;grid-template-areas:"coach" "fit" "stage" "side"}

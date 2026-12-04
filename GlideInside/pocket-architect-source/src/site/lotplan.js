@@ -15,6 +15,8 @@
 import * as G from '../model/geometry.js';
 import { classifyEdges, requiredFor, setbackNotes, lotOf } from '../model/placement.js';
 import { manualDriveway } from './pavedways.js';
+import { drivewaysOff } from './driveway-switch.js';
+export { drivewaysOff, setDrivewaysOff } from './driveway-switch.js';
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const TOL_M = 0.005;
@@ -120,7 +122,7 @@ export function roadReserve(lot, opts = {}) {
       return [a, b];
     };
     out.push({
-      edge: e.index, kind: e.kind, vergeM, source, outward, u,
+      edge: e.index, kind: e.kind, ...(e.splay ? { splay: true } : {}), vergeM, source, outward, u,
       lines: {
         property: [e.a, e.b],
         footpathNear: line(o.footpathNearM),
@@ -204,24 +206,65 @@ export function orientedBox(hull) {
  * garage_door openings come first, then roller_door (sheds). Needs the door on an exterior wall. Null when there is none.
  */
 export function garageDoor(project) {
+  return garageDoorList(project, false)[0] || null;
+}
+
+/**
+ * Every garage door of the ground level, in the same record shape as garageDoor (the first entry is garageDoor itself). A duplex has a
+ * garage door for each unit, and each one needs its own driveway. garage_door openings only: a roller_door (shed) is only used when the
+ * house has no garage door at all, and then it is the only entry.
+ */
+export function garageDoors(project) {
+  return garageDoorList(project, true);
+}
+
+function garageDoorList(project, all) {
   const lvl = groundLevel(project);
-  if (!lvl) return null;
+  if (!lvl) return [];
   const rank = { garage_door: 0, roller_door: 1 };
   const doors = (lvl.openings || []).filter((o) => o.kind in rank).sort((a, b) => rank[a.kind] - rank[b.kind]);
   const hull = buildingHull(project);
   const centroid = hull.length ? G.polygonCentroid(hull) : { x: 0, y: 0 };
+  const out = [];
   for (const o of doors) {
+    if (all && out.length && o.kind !== 'garage_door') break;
     const w = (lvl.walls || []).find((x) => x.id === o.wallId);
     if (!w || G.wallLength(w) < 1) continue;
     const mid = G.pointOnWall(w, o.offset);
     const n = G.wallNormal(w);
-    let out;
-    if (w.outside === 1) out = n;
-    else if (w.outside === -1) out = { x: -n.x, y: -n.y };
-    else out = G.dot(n, G.sub(mid, centroid)) >= 0 ? n : { x: -n.x, y: -n.y };
-    return { mid, normal: G.norm(out), widthMm: o.width, wallId: w.id, openingId: o.id, kind: o.kind };
+    let outDir;
+    if (w.outside === 1) outDir = n;
+    else if (w.outside === -1) outDir = { x: -n.x, y: -n.y };
+    else outDir = G.dot(n, G.sub(mid, centroid)) >= 0 ? n : { x: -n.x, y: -n.y };
+    out.push({ mid, normal: G.norm(outDir), widthMm: o.width, wallId: w.id, openingId: o.id, kind: o.kind });
+    if (!all) break;
   }
-  return null;
+  if (!out.length) {
+    // No garage or roller door: a carport is the car entry (the acreage homestead's double carport had no driveway and read "No garage",
+    // live 03/12/2026). Its entry is the middle of the carport edge that faces away from the house, the edge farthest from the hull centroid.
+    for (const r of lvl.rooms || []) {
+      if (r.type !== 'carport' || r.status === 'demolish' || !(r.polygon?.length >= 3)) continue;
+      const poly = r.polygon;
+      const c = G.polygonCentroid(poly);
+      let best = null;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        const len = G.dist(a, b);
+        if (len < 2400) continue; // too narrow for a car
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const away = G.dist(mid, centroid);
+        if (!best || away > best.away) best = { a, b, mid, len, away };
+      }
+      if (!best) continue;
+      const e = G.sub(best.b, best.a);
+      let out1 = G.norm({ x: -e.y, y: e.x }); // square to the entry edge, pointing out of the carport
+      if (G.dot(out1, G.sub(best.mid, c)) < 0) out1 = { x: -out1.x, y: -out1.y };
+      out.push({ mid: best.mid, normal: out1, widthMm: Math.min(best.len - 400, 5400), wallId: null, openingId: null, kind: 'carport' });
+      if (!all) break;
+    }
+  }
+  return out;
 }
 
 // Driveway ---------------------------------------------------------------------------------------------------------------
@@ -340,19 +383,21 @@ export function setStoredDriveway(project, value) {
 export function deriveDriveway(project, opts = {}) {
   const lot = lotOf(project);
   if (!lot) return null;
+  if (!opts.ignoreOff && drivewaysOff(project)) return null; // the Driveway switch is OFF: no driveway and no crossover anywhere (ignoreOff is for placement checks only)
   // A driveway drawn with the Driveway and road tool is the person's own: it stands in for the automatic one (same shape). The auto router
   // asks for its own with { ignoreManual: true } and checks drivewayIsDrawn() from pavedways.js before it replaces anything.
+  if (opts.door) opts = { ...opts, ignoreManual: true, ignoreStored: true }; // a driveway for one particular garage door (a duplex's second unit)
   if (!opts.ignoreManual) { const drawn = manualDriveway(project); if (drawn) return drawn; }
   // A driveway drawn by the person (Driveway PIs tool, no garage door needed) starts at the building edge and ends on the kerb of its street.
   const drawnRec = opts.ignoreStored ? null : drawnDriveway(project);
-  let door = drawnRec ? { mid: nearestOnBuilding(project, drawnRec.start), normal: { x: 0, y: -1 }, widthMm: storedDriveway(project)?.widthMm || 3500, wallId: null, openingId: null, kind: 'drawn' } : garageDoor(project);
+  let door = opts.door ? opts.door : drawnRec ? { mid: nearestOnBuilding(project, drawnRec.start), normal: { x: 0, y: -1 }, widthMm: storedDriveway(project)?.widthMm || 3500, wallId: null, openingId: null, kind: 'drawn' } : garageDoor(project);
   if (!door) return null;
   const reserves = roadReserve(lot);
   if (!reserves.length) return { ok: false, reason: 'no_street', door };
   // The street edge the door faces best; primary frontage wins a tie.
   let best = null;
   for (const r of reserves) {
-    const score = G.dot(door.normal, r.outward) + (r.kind === 'front' ? 0.001 : 0);
+    const score = G.dot(door.normal, r.outward) + (r.kind === 'front' && !r.splay ? 0.001 : 0);
     if (!best || score > best.score) best = { r, score };
   }
   // The door faces a street: the driveway runs straight or on a smooth curve. When it faces away, the driveway is routed round the house
@@ -363,7 +408,7 @@ export function deriveDriveway(project, opts = {}) {
   if (!facing) {
     let near = null;
     for (const rr of reserves) {
-      const d = G.projectToSegment(door.mid, rr.lines.property[0], rr.lines.property[1]).d - (rr.kind === 'front' ? 1 : 0);
+      const d = G.projectToSegment(door.mid, rr.lines.property[0], rr.lines.property[1]).d - (rr.kind === 'front' && !rr.splay ? 1 : 0);
       if (!near || d < near.d) near = { r: rr, d };
     }
     best = { r: near.r, score: best.score };
@@ -482,6 +527,44 @@ export function deriveDriveway(project, opts = {}) {
     edited: usedStored && !routed, routed, autoPis, facing, storedInvalid, edgeStart: edgeA, edgeU: u, edgeLenMm: edgeLen, endOffsetMm: G.dot(G.sub(kerbEnd, edgeA), u), pis: usedStored && !routed ? stored.pis : [], radiusM: stored?.radiusM || 6,
     insideLot: centre.every((c) => side(c) >= 0 || G.pointInPolygon(c, lot.boundary)),
   };
+}
+
+/**
+ * Every driveway of the lot: one per garage door that faces the street, each with its own crossover (a duplex has a garage for each unit).
+ * The first entry is always deriveDriveway(project) exactly as before, so a house with one garage door (or none, or a drawn or manual
+ * driveway) gets the single driveway it always had. A door closer than 3.2 m to one already served shares that driveway.
+ */
+export function deriveDriveways(project, opts = {}) {
+  const first = deriveDriveway(project, opts);
+  if (!first) return [];
+  const list = first.ok ? [first] : [];
+  if (opts.door || first.manual || first.door?.kind === 'drawn') return list;
+  let doors = [];
+  try { doors = garageDoors(project); } catch { doors = []; }
+  if (doors.length < 2) return list;
+  const served = [first.door].filter(Boolean);
+  for (const door of doors) {
+    if (served.some((d) => G.dist(d.mid, door.mid) < 3200)) { served.push(door); continue; } // shares that driveway (a triple garage's third single door chains on)
+    const d = deriveDriveway(project, { ...opts, door });
+    if (!d?.ok || !d.facing) continue;
+    served.push(door);
+    list.push(d);
+  }
+  return list;
+}
+
+/**
+ * The driveway line of the placement panel, from the same list the plans and the 3D use (deriveDriveways): one driveway reads as before,
+ * two or more read "2 driveways, 3.0 m wide, 12.5 m long to the kerb" (or each one listed when they differ).
+ */
+export function drivewaysSummary(dws) {
+  const list = (dws || []).filter((d) => d?.ok);
+  if (!list.length) return '';
+  const m = (mm) => (mm / 1000).toFixed(1);
+  if (list.length === 1) return `Driveway ${m(list[0].widthMm)} m wide, ${m(list[0].lengthMm)} m long to the kerb.`;
+  const same = (k) => list.every((d) => m(d[k]) === m(list[0][k]));
+  if (same('widthMm') && same('lengthMm')) return `${list.length} driveways, ${m(list[0].widthMm)} m wide, ${m(list[0].lengthMm)} m long to the kerb.`;
+  return `${list.length} driveways: ${list.map((d, i) => `${i + 1}, ${m(d.widthMm)} m wide, ${m(d.lengthMm)} m long`).join('; ')} to the kerb.`;
 }
 
 // Driveway routing -------------------------------------------------------------------------------------------------------
@@ -710,7 +793,7 @@ export function faceGarageAngle(project, { edge = null } = {}) {
   if (!lot || !door) return null;
   const roads = roadReserve(lot);
   if (!roads.length) return null;
-  const r = (edge != null ? roads.find((x) => x.edge === edge) : null) || roads.find((x) => x.kind === 'front') || roads[0];
+  const r = (edge != null ? roads.find((x) => x.edge === edge) : null) || roads.find((x) => x.kind === 'front' && !x.splay) || roads.find((x) => x.kind === 'front') || roads[0];
   const from = (Math.atan2(door.normal.y, door.normal.x) * 180) / Math.PI;
   const to = (Math.atan2(r.outward.y, r.outward.x) * 180) / Math.PI;
   let d = to - from;
@@ -720,7 +803,7 @@ export function faceGarageAngle(project, { edge = null } = {}) {
 
 /** Which street edge the garage door faces (edge index) or null. */
 export function garageStreetEdge(project) {
-  const dw = deriveDriveway(project);
+  const dw = deriveDriveway(project, { ignoreOff: true }); // which street the garage faces does not depend on whether a driveway is drawn
   return dw?.ok ? dw.edge : null;
 }
 

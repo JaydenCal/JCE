@@ -147,7 +147,7 @@ export function createFindBlock(store, { onDone, autofocus = false, compact = fa
     lastPick = pick;
     busy = true;
     closeList();
-    input.value = pick.label;
+    input.value = pick.street ? pick.label.replace(/\s*\(pick your block on the map\)$/, '') + ' ' : pick.label;
     input.disabled = true;
     controller?.abort();
     controller = new AbortController();

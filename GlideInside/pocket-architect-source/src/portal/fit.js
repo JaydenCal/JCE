@@ -5,6 +5,7 @@
 //   ranked[0] = { ...design, fit: { status, rotationDeg, mirrored, badge, reason, rank } }
 
 import { lowestLevel } from './house-stats.js';
+import { sliceMap, memoByKey } from '../lib/idle.js';
 
 const hull = (pts) => {
   const p = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -75,8 +76,14 @@ function placeable(outline, env, angle, mirrored, step = 400) {
   return null;
 }
 
-/** Fit of one outline in an envelope polygon: { status: 'fits'|'rotated'|'mirrored'|'rotated-mirrored'|'too-big', rotationDeg, mirrored, pose, reason }. */
+const sig = (pts) => (pts || []).map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(';');
+const fitCached = memoByKey((outline, envelope) => fitOneUncached(outline, envelope), 400);
+/** Fit of one outline in an envelope polygon (the answer for the same outline and envelope is remembered, so re-ranking after a swap is instant): { status: 'fits'|'rotated'|'mirrored'|'rotated-mirrored'|'too-big', rotationDeg, mirrored, pose, reason }. */
 export function fitOne(outline, envelope) {
+  if (!outline?.length || !envelope?.length) return { status: 'unknown', rotationDeg: 0, mirrored: false, reason: '' };
+  return fitCached(`${sig(outline)}|${sig(envelope)}`, outline, envelope);
+}
+function fitOneUncached(outline, envelope) {
   if (!outline?.length || !envelope?.length) return { status: 'unknown', rotationDeg: 0, mirrored: false, reason: '' };
   const angles = candidateAngles(envelope);
   const tries = [];
@@ -111,12 +118,18 @@ const BADGES = { fits: 'Fits', rotated: 'Fits rotated', mirrored: 'Fits mirrored
 const RANK = { fits: 0, rotated: 1, mirrored: 2, 'rotated-mirrored': 3, 'too-big': 4, unknown: 5 };
 
 /** Adds `fit` to each design and sorts: fits first, then rotated or mirrored, then those that do not fit. Name breaks ties. */
+const rankOne = (d, envelope) => {
+  const outline = d.footprint || (d.project ? footprintOf(d.project) : null);
+  const f = fitOne(outline, envelope);
+  const reason = f.status === 'rotated' ? `Turn it ${Math.abs(f.rotationDeg)} degrees` : f.status === 'mirrored' ? 'Mirror it left to right' : f.status === 'rotated-mirrored' ? `Mirror it and turn it ${Math.abs(f.rotationDeg)} degrees` : f.reason;
+  return { ...d, fit: { ...f, reason, badge: BADGES[f.status], rank: RANK[f.status] } };
+};
+const byRank = (a, b) => a.fit.rank - b.fit.rank || a.name.localeCompare(b.name);
 export function rankDesigns(designs, envelope) {
-  const out = designs.map((d) => {
-    const outline = d.footprint || (d.project ? footprintOf(d.project) : null);
-    const f = fitOne(outline, envelope);
-    const reason = f.status === 'rotated' ? `Turn it ${Math.abs(f.rotationDeg)} degrees` : f.status === 'mirrored' ? 'Mirror it left to right' : f.status === 'rotated-mirrored' ? `Mirror it and turn it ${Math.abs(f.rotationDeg)} degrees` : f.reason;
-    return { ...d, fit: { ...f, reason, badge: BADGES[f.status], rank: RANK[f.status] } };
-  });
-  return out.sort((a, b) => a.fit.rank - b.fit.rank || a.name.localeCompare(b.name));
+  return designs.map((d) => rankOne(d, envelope)).sort(byRank);
+}
+/** The same ranking, a design at a time with a turn for the browser between slices (a big library never freezes the page). null when cancelled. */
+export async function rankDesignsAsync(designs, envelope, opts = {}) {
+  const out = await sliceMap(designs, (d) => rankOne(d, envelope), opts);
+  return out ? out.sort(byRank) : null;
 }

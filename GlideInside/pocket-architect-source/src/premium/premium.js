@@ -31,7 +31,7 @@ import { createCommercialBilling } from './ui/commercial-billing.js';
 import { createGraceBanner } from './ui/grace-banner.js';
 import { storage } from './util.js';
 import { planTermsGate, termsForExport } from '../legal/terms-gate.js';
-import { openFreePlanSet, leadProblems, leadBody, rememberLead, alreadyGave, queueLead, flushLeadQueue } from './free-planset.js';
+import { openFreePlanSet, reusedLead, leadProblems, leadBody, rememberLead, rememberedLead, alreadyGave, queueLead, flushLeadQueue, saveLeadWithRetry } from './free-planset.js';
 
 export function createPremium(store, options = {}) {
   const {
@@ -268,17 +268,26 @@ export function createPremium(store, options = {}) {
     if (bad.length) throw new Error(bad[0].message);
     const body = leadBody(lead, store.project);
     flushLeadQueue((b) => api.enquiryJce(b)).catch(() => {}); // earlier leads the server did not take
-    try { await api.enquiryJce(body); } catch {
-      // A network error, a 4xx or a 429: the lead is kept in this browser and sent again later, and the plan set still downloads.
-      queueLead(body);
-      layer.notify('Your plan set is downloading. Your details will be passed on shortly.', 'info', 6000);
-    }
+    // The lead is saved on the server BEFORE the file unlocks (desktop and phone both come through here). One retry; if the server still does not take it the
+    // lead is kept in this browser (queueLead), the plan set still downloads, and it is sent again on the next page load.
+    const res = await saveLeadWithRetry(body, (b) => api.enquiryJce(b, { timeout: 15000, keepalive: true }), { report: (r) => { try { console.warn(JSON.stringify({ event: 'lead_save_failed', ...r, surface: lead.surface })); } catch { /* no console */ } } });
+    if (!res.saved) layer.notify('Your plan set is downloading. Your details will be passed on shortly.', 'info', 6000);
     rememberLead(lead, store.project?.id);
-    track(`${lead.surface === 'phone' ? 'phone_' : ''}planset_lead_submit`, {});
+    track(`${lead.surface === 'phone' ? 'phone_' : ''}planset_lead_submit`, { saved: res.saved ? 'yes' : 'queued' }); // saved=queued means the server did not take it (GA vs D1 mismatch check)
     track('export_unlocked_by_lead', { surface: lead.surface === 'phone' ? 'phone' : 'desktop', type }); // no personal data
+  }
+  const rememberedLeadProjects = () => { try { return rememberedLead()?.projects || []; } catch { return []; } };
+  const signedProfile = () => { try { const c = typeof window !== 'undefined' ? window.__ps?.profiles?.controller?.state : null; return c?.status === 'in' ? c.profile : null; } catch { return null; } };
+  // A later design in the same browser or profile skips the form: the stored lead is reused for this design (current lot's suburb) and sent as an update.
+  function reuseStoredLead(surface = 'desktop') {
+    const lead = reusedLead(store.project, { surface });
+    if (!lead) return;
+    rememberLead(lead, store.project?.id); // marks this design at once so a second file in a row does not send it again
+    saveLead(lead).catch(() => {});
   }
   async function downloadFreePlanSet({ surface = 'desktop', type = 'pdf' } = {}) {
     if (!planSetFree()) throw new Error('The plan set is not free here.');
+    if (alreadyGave(store.project?.id, undefined, { profile: signedProfile() }) && !(rememberedLeadProjects().includes(store.project?.id))) reuseStoredLead(surface);
     if (!EXPORT_ITEMS.some((i) => i.type === type)) throw new Error('That file type is not available.');
     if (!(await planTermsGate.require({ context: type === 'pdf' ? 'free-planset' : `export-${type}`, skipAccount: true }))) throw new Error('The plan set terms need to be accepted before it downloads.');
     if (state.exporting) throw new Error('A file is already being prepared.');
@@ -286,7 +295,7 @@ export function createPremium(store, options = {}) {
     topbar?.setBusy(type, `Preparing ${exportLabel(type)}`);
     try {
       const planFile = type === 'pdf' || type === 'dxf';
-      const out = await runExport(type, store.project, { api, token: null, devUnlock: true, watermark: false, config: cfg, catalogue, getViewer, save: saveFile, terms: planFile ? termsForExport() : null });
+      const out = await runExport(type, store.project, { onStage: (t) => topbar?.setBusy(type, t), api, token: null, devUnlock: true, watermark: false, config: cfg, catalogue, getViewer, save: saveFile, terms: planFile ? termsForExport() : null });
       track(`${surface === 'phone' ? 'phone_' : ''}planset_download`, type === 'pdf' ? {} : { type });
       track('ps_export', { type });
       return out;
@@ -304,7 +313,7 @@ export function createPremium(store, options = {}) {
   async function exportFree(type, { surface = 'desktop' } = {}) {
     if (store.readOnly) { layer.notify('This shared design is view only, so nothing can be exported from it.', 'info', 6000); return null; }
     if (!planSetFree()) return exportAs(type);
-    if (alreadyGave(store.project?.id)) {
+    if (alreadyGave(store.project?.id, undefined, { profile: signedProfile() })) {
       try {
         const out = await downloadFreePlanSet({ surface, type });
         layer.notify(`${exportLabel(type)} downloaded as ${out.filename}.`, 'ok');
@@ -328,7 +337,7 @@ export function createPremium(store, options = {}) {
       return null;
     }
     if (!isEntitled() && planSetFree()) { // every homeowner export is free behind the one lead form (25/11/2026)
-      if (alreadyGave(store.project?.id)) {
+      if (alreadyGave(store.project?.id, undefined, { profile: signedProfile() })) {
         try {
           const out = await downloadFreePlanSet({ surface: 'desktop', type });
           layer.notify(`${exportLabel(type)} downloaded as ${out.filename}.`, 'ok');
@@ -352,7 +361,7 @@ export function createPremium(store, options = {}) {
     state.exporting = type;
     topbar?.setBusy(type, `Preparing ${exportLabel(type)}`);
     try {
-      const go = () => runExport(type, store.project, { api, token: bearer(), devUnlock: dev() || (portalOn() && !!state.portal.clientExports), portalServer: portalOn() && !!state.portal.serverExport, watermark: portalOn() && !!state.portal.watermark, config: cfg, catalogue, getViewer, save: saveFile, terms: planFile ? termsForExport() : null });
+      const go = () => runExport(type, store.project, { onStage: (t) => topbar?.setBusy(type, t), api, token: bearer(), devUnlock: dev() || (portalOn() && !!state.portal.clientExports), portalServer: portalOn() && !!state.portal.serverExport, watermark: portalOn() && !!state.portal.watermark, config: cfg, catalogue, getViewer, save: saveFile, terms: planFile ? termsForExport() : null });
       let out;
       try {
         out = await go();
@@ -425,7 +434,7 @@ export function createPremium(store, options = {}) {
     if (store.readOnly) { layer.notify('This shared design is view only, so a report cannot be made from it.', 'info', 6000); return null; }
     if (!widget && !isEntitled()) {
       if (planSetFree()) { // free behind the lead form: ask once, then build the report
-        if (!alreadyGave(store.project?.id)) { openFreePlanSetDialog({ then: () => exportSitingReport({ layout, widget: true }), fileLabel: layout === 'summary' ? 'one page summary' : 'siting report' }); return null; }
+        if (!alreadyGave(store.project?.id, undefined, { profile: signedProfile() })) { openFreePlanSetDialog({ then: () => exportSitingReport({ layout, widget: true }), fileLabel: layout === 'summary' ? 'one page summary' : 'siting report' }); return null; }
       } else { openUpgrade({ source: 'export-siting-report' }); return null; }
     }
     if (!store.project?.site?.lot) { layer.notify('Find the lot first. The siting report needs a lot on the design.', 'info', 6000); return null; }

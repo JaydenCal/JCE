@@ -36,7 +36,7 @@ export function createApi({ base = '/api', fetchImpl = null, timeoutMs = 45000 }
   const root = String(base || '/api').replace(/\/+$/, '');
   const doFetch = (...args) => (fetchImpl || globalThis.fetch).call(globalThis, ...args);
 
-  async function send(method, path, { token, body, query, timeout = timeoutMs, headers: extra } = {}) {
+  async function send(method, path, { token, body, query, timeout = timeoutMs, headers: extra, keepalive = false } = {}) {
     const qs = query ? `?${new URLSearchParams(query)}` : '';
     const headers = { accept: 'application/json', ...tabHeaders() }; // this tab's own portal session key (src/portal/tab-session.js)
     if (token) headers.authorization = `Bearer ${token}`;
@@ -53,6 +53,7 @@ export function createApi({ base = '/api', fetchImpl = null, timeoutMs = 45000 }
         signal: controller?.signal,
         credentials: 'same-origin',
         cache: 'no-store',
+        ...(keepalive ? { keepalive: true } : {}),
       });
     } catch (e) {
       if (timer) clearTimeout(timer);
@@ -115,7 +116,7 @@ export function createApi({ base = '/api', fetchImpl = null, timeoutMs = 45000 }
     setClientTopUps: (token, enabled) => json('POST', '/ai/topup-setting', { token, body: { enabled: !!enabled }, timeout: 15000 }),
     edit: (token, body) => json('POST', '/ai/edit', { token, body, timeout: 45000 }),
     /** "Send to JCE for engineering and DA plans". Resolves { ok, reference }. 503 ENQUIRY_NOT_CONFIGURED until the Worker has RESEND_API_KEY. */
-    enquiryJce: (body) => json('POST', '/enquiry/jce', { body, timeout: 60000 }),
+    enquiryJce: (body, { timeout = 60000, keepalive = false } = {}) => json('POST', '/enquiry/jce', { body, timeout, keepalive }),
     /** Builder or client login export (cookie session). The server decides the free trial watermark from the org account state. */
     async portalExportFile(type, body, fallbackName = `export.${type}`) {
       const res = await send('POST', `/portal/export/${type}`, { body, timeout: 90000, headers: { 'x-gi-request': '1' } });

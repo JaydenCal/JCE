@@ -75,9 +75,11 @@ export function createLotCard({ store, host, viewerHost = host, catalogue = null
   const sendRow = E('lc-send', 'div', { hidden: true }, bSend);
   const fit = E('lc-fit', 'div', { role: 'status', 'aria-live': 'polite', dataset: { ps: 'lc-fit' } });
   const zoneNote = E('lc-zone', 'div', { role: 'note', hidden: true, dataset: { ps: 'lc-zone-note' } });
+  const contoursNote = E('lc-zone', 'div', { role: 'status', hidden: true, dataset: { ps: 'lc-contours-note' } });
   const more = h('button', { class: 'lc-more', type: 'button', 'aria-expanded': 'false', onclick: () => { card.classList.toggle('is-open'); more.setAttribute('aria-expanded', String(card.classList.contains('is-open'))); sizeInset(); } }, 'Details');
   const tabsEl = E('lc-tabs', 'div', { role: 'tablist', 'aria-label': 'Rooms', dataset: { ps: 'lc-tabs' } });
   const body = E('lc-body', 'div', null, stats, E('lc-sp', 'div', null, E('lc-k', 'span', null, 'Colours'), chips), E('lc-sp lc-sp-rooms', 'div', null, E('lc-k', 'span', null, 'Rooms'), tabsEl), E('lc-acts', 'div', null, bWalk, bEdit, E('lc-links', 'span', null, bPdf, E('lc-dotsep', 'span', { 'aria-hidden': 'true' }, '\u00b7'), bPdfH)), sendRow, fit, zoneNote);
+  body.append(contoursNote);
   const MINK = 'ps.lotcard.min';
   let isMin = false; try { isMin = localStorage.getItem(MINK) === '1'; } catch { isMin = false; }
   const minBtn = h('button', { class: 'lc-min', type: 'button', dataset: { ps: 'lc-minimise' }, onclick: () => { isMin = !card.classList.contains('is-min'); card.classList.toggle('is-min', isMin); paintMin(); try { localStorage.setItem(MINK, isMin ? '1' : '0'); } catch { /* storage blocked */ } try { sizeInset(); } catch { /* not ready */ } } });
@@ -415,7 +417,8 @@ export function createLotCard({ store, host, viewerHost = host, catalogue = null
       // Everyone else, including the free embed viewer, gets the stamped "PREVIEW, NOT TO SCALE" version.
       const a = app();
       const full = !!(a.premium?.isEntitled?.() || a.builder);
-      const out = await exportPlanSet({ project: store.project, lot, kind, builderName: builderName() || '', builder: app().builder || null, feasibility: true, download: false, preview: !full, terms, includeAerial: aerialOn(store.project) && store.project.drawing?.includeAerial !== false });
+      const exportProject = full ? await (await import('../premium/levels-client.js')).withServerLevels(store.project) : store.project; // 1 m LiDAR levels from the server, as a server built PDF has them
+      const out = await exportPlanSet({ project: exportProject, lot: full ? lotOf(exportProject) : lot, kind, builderName: builderName() || '', builder: app().builder || null, feasibility: true, download: false, preview: !full, terms, includeAerial: aerialOn(store.project) && store.project.drawing?.includeAerial !== false });
       if (!full) toast('This is a preview, not to scale. The to-scale plan set is free with your details in the full tool.', { kind: 'info' });
       const bytes = out?.bytes || out?.blob || out?.data || out;
       if (bytes instanceof Blob || bytes instanceof Uint8Array || bytes instanceof ArrayBuffer) {
@@ -533,6 +536,9 @@ export function createLotCard({ store, host, viewerHost = host, catalogue = null
     const zn = zoneDwellingNote(lot);
     zoneNote.hidden = !zn;
     zoneNote.textContent = zn;
+    const cs = store.ui.contoursState;
+    contoursNote.hidden = !cs;
+    contoursNote.textContent = cs ? (cs === 'retrying' ? 'Contours are still loading. Trying again in the background.' : 'Contours are still loading.') : '';
 
     tabs = listRoomTabs(p, null, { groupBedrooms: true });
     if (!tabs.some((t) => t.id === selTab)) selTab = 'aerial';

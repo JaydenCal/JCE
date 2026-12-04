@@ -13,6 +13,7 @@ import { createMaterialLibrary, resolveHex } from './materials.js';
 import { GeoBuilder } from './mesh-builder.js';
 import { buildWallBody, buildOpeningFittings, computeJoins } from './walls.js';
 import { buildLevelRoof } from './roof.js';
+import { derivedRoof, isOrphanCatalogue } from '../model/derived-roof.js';
 import * as F from './footprint.js';
 import { makeMesh, modelBounds } from './model-util.js';
 import { addSiteTerrain } from './terrain.js';
@@ -458,9 +459,13 @@ export function buildModel(project, opts = {}) {
       if (!levelShown(li)) return;
       if (levelFilter !== 'all' && filterIdx >= 0 && li >= filterIdx) return; // cutaway: no roof on the cut level or above
       if (level.roof?.enabled === false) return;
-      // Catalogue buildings (bldg) are roofed by the catalogue 3D module, with their own heights and roof forms.
-      const hasCat = level.walls.some((w) => w.bldg) || level.rooms.some((r) => r.bldg);
-      const fp = hasCat ? F.rasteriseLevel(grid, { ...(frameLevels.get(level.id) || level), walls: (frameLevels.get(level.id) || level).walls.filter((w) => !w.bldg), rooms: (frameLevels.get(level.id) || level).rooms.filter((r) => !r.bldg) }, vis) : fpOf(level);
+      // Catalogue buildings (bldg) are roofed by the catalogue 3D module, with their own heights and roof forms. A catalogue building whose record is
+      // not in this project (a shed placed on a lot as a residential design) has no such module: it gets a derived roof (src/model/derived-roof.js).
+      const fl = frameLevels.get(level.id) || level;
+      const derived = derivedRoof(project, fl, project.placedHouse?.name || project.titleBlock?.projectName || project.name || '');
+      const isRecorded = (e) => e.bldg && !isOrphanCatalogue(project, e);
+      const hasCat = level.walls.some(isRecorded) || level.rooms.some(isRecorded);
+      const fp = hasCat ? F.rasteriseLevel(grid, { ...fl, walls: fl.walls.filter((w) => !isRecorded(w)), rooms: fl.rooms.filter((r) => !isRecorded(r)) }, vis) : fpOf(level);
       if (!fp.any) return;
       // An upper level with its own roof turned off (a mezzanine inside a shed) sits under this roof, so it does not cut a hole in it.
       const upper = levels[li + 1] && levels[li + 1].roof?.enabled !== false ? levels[li + 1] : null;
@@ -470,7 +475,8 @@ export function buildModel(project, opts = {}) {
         H0: (level.elevation + level.height) / 1000,
         // Concrete walls with a parapet hide the roof: it stops at the wall (no overhang).
         roof: (() => {
-          const rf = level.walls.some((w) => w.panel && !w.bldg && w.panel.parapetMm > 0) ? { ...(level.roof || {}), overhang: 0 } : level.roof || {};
+          const own = derived ? derived.roof : level.roof || {};
+          const rf = level.walls.some((w) => w.panel && !w.bldg && w.panel.parapetMm > 0) ? { ...own, overhang: 0 } : own;
           return rf.gablets?.length ? { ...rf, gablets: rf.gablets.map((g) => ({ ...g, ...toFrame({ x: g.x, y: g.y }) })) } : rf;
         })(),
       });

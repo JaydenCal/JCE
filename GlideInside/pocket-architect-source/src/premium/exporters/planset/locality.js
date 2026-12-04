@@ -112,6 +112,14 @@ async function prepAerial(a) {
   return { ...img, extent: ext, attribution: String(a.attribution || ''), state: a.state || '' };
 }
 
+/** The plan mm rectangle the site sheets need under the plan: the lot box plus 80 m each side. */
+export function siteRect(lot) {
+  const xs = lot.boundary.map((p) => p.x);
+  const ys = lot.boundary.map((p) => p.y);
+  const m = 80000;
+  return { x0: Math.min(...xs) - m, y0: Math.min(...ys) - m, x1: Math.max(...xs) + m, y1: Math.max(...ys) + m };
+}
+
 /** Fraction of the view (plan mm rectangle) the aerial covers, 0 to 1. */
 export function coverage(aerial, view) {
   if (!aerial) return 0;
@@ -152,7 +160,7 @@ export async function browserFetchSite({ lot, request }) {
     (async () => {
       try {
         if (!needAerial) return;
-        const { blob, meta } = await fetchAerial(request.aerialParams, {});
+        const { blob, meta } = await fetchAerial(request.aerialParams, { timeoutMs: FETCH_BUDGET_MS }); // the export and the tile fallback together, bounded
         out.aerial = { image: await blobToDataUrl(blob), extent: aerialExtentPlan(meta.bbox, lot.origin), attribution: meta.attribution || '', state: lot.state };
       } catch { /* no aerial */ }
     })(),
@@ -185,12 +193,34 @@ async function storedAerial(lot, loadImage) {
   return out;
 }
 
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+export const FETCH_BUDGET_MS = 20000; // one browser aerial request (export plus tile fallback)
+export const LOCALITY_BUDGET_MS = 45000; // every request resolveLocality makes, together: the export always finishes
+/** Ask the fetch hook, once more after a short pause when it gave no aerial (the imagery service is slow or busy now and then). Never past `until`. */
+async function askHook(hook, args, retryMs, until = Infinity) {
+  let got = null; // the last answer is kept: a missing aerial must not cost the cadastre it brought
+  for (let i = 0; i < 2; i++) {
+    const left = until - Date.now();
+    if (left <= 0) return got;
+    let one = null;
+    let timer = null;
+    try {
+      one = await Promise.race([Promise.resolve().then(() => hook(args)), new Promise((r) => { timer = Number.isFinite(left) ? setTimeout(() => r(null), left) : null; })]);
+    } catch { one = null; } finally { clearTimeout(timer); }
+    if (one?.aerial || args.request?.need?.aerial === false) return one;
+    if (one?.lot || !got) got = one;
+    if (i === 0 && until - Date.now() > retryMs) await wait(retryMs); else return got;
+  }
+  return got;
+}
+
 /**
  * Settles what the locality plan shows: { aerial | null, neighbours?, roads? }. Order: the aerial given, the lot's stored aerial when it
  * covers the view, the fetch hook (or the browser default), then whatever partial picture exists. `view` is the plan mm rectangle drawn.
  */
-export async function resolveLocality({ lot, aerial = null, fetchSite = undefined, loadImage = null, view, includeAerial = true }) {
-  const result = { aerial: null };
+export async function resolveLocality({ lot, aerial = null, fetchSite = undefined, loadImage = null, view, includeAerial = true, retryMs = 1500, budgetMs = LOCALITY_BUDGET_MS, log = (m) => console.warn(m) }) {
+  const result = { aerial: null, siteAerial: null, all: [] };
+  const until = Date.now() + budgetMs;
   if (includeAerial === false) { aerial = null; loadImage = () => null; } // "Include aerial underlay" off: no picture, the cadastre still comes from the hook
   const good = (a) => a && coverage(a, view) >= 0.8;
   // `aerial` may be one picture or a list (the server export gets the lot's sharp tile and its wide tile from the browser).
@@ -199,14 +229,12 @@ export async function resolveLocality({ lot, aerial = null, fetchSite = undefine
   const candidates = [...givenAll, ...stored];
   const have = candidates.find(good) || null;
   if (have) result.aerial = have;
-  const hook = fetchSite === undefined ? browserFetchSite : fetchSite;
+  const hook = fetchSite === undefined ? (typeof window === 'undefined' ? null : browserFetchSite) : fetchSite; // a server build has no browser fetch (and no retry wait)
   // The hook always gets the chance to supply the wider cadastre; `need.aerial` says whether it should also fetch a picture.
   const base = localityRequest(lot);
   const request = base && { ...base, need: { aerial: !have && includeAerial !== false, cadastre: true } };
   let got = null;
-  if (typeof hook === 'function') {
-    try { got = await hook({ lot, request }); } catch { got = null; }
-  }
+  if (typeof hook === 'function') got = await askHook(hook, { lot, request }, retryMs, until);
   if (got?.lot) {
     if (Array.isArray(got.lot.neighbours)) result.neighbours = got.lot.neighbours;
     if (Array.isArray(got.lot.roads)) result.roads = got.lot.roads;
@@ -220,15 +248,25 @@ export async function resolveLocality({ lot, aerial = null, fetchSite = undefine
     if (partial && coverage(partial, view) > 0.05) result.aerial = partial;
   }
   // Still nothing and the lot has a georeference: one more ask for a tight picture of the lot itself (the site sheets need no more than that).
-  if (!result.aerial && includeAerial !== false && typeof hook === 'function') {
+  const fetched = [];
+  if (result.aerial && got?.aerial) fetched.push(result.aerial);
+  const siteNeed = siteRect(lot);
+  const siteOk = () => [...candidates, ...fetched, ...(result.aerial ? [result.aerial] : [])].some((a) => coverage(a, siteNeed) >= 0.8);
+  if (includeAerial !== false && typeof hook === 'function' && (!result.aerial || !siteOk())) {
     const tight = siteAerialRequest(lot);
     if (tight) {
-      try {
-        const more = await hook({ lot, request: { ...tight, need: { aerial: true, cadastre: false } } });
-        const a = more?.aerial ? await prepAerial(more.aerial) : null;
-        if (a) result.aerial = a;
-      } catch { /* the sheet says there is no aerial */ }
+      const more = await askHook(hook, { lot, request: { ...tight, need: { aerial: true, cadastre: false } } }, retryMs, until);
+      const a = more?.aerial ? await prepAerial(more.aerial) : null;
+      if (a) { fetched.push(a); if (!result.aerial) result.aerial = a; }
     }
   }
+  // The sharpest picture that covers the site sheets (the smallest ground per pixel, i.e. the smallest extent), else the locality one.
+  const pool = [...candidates, ...fetched, ...(result.aerial ? [result.aerial] : [])];
+  const area = (a) => (a.extent.x1 - a.extent.x0) * (a.extent.y1 - a.extent.y0);
+  // With nothing that covers them, the picture that covers the most of the site sheets (the lot's own stored aerial, often only the lot and 30 m).
+  const bestPart = [...pool].sort((p, q) => coverage(q, siteNeed) - coverage(p, siteNeed))[0];
+  result.siteAerial = pool.filter((a) => coverage(a, siteNeed) >= 0.8).sort((p, q) => area(p) - area(q))[0] || (bestPart && coverage(bestPart, siteNeed) > coverage(result.aerial, siteNeed) ? bestPart : result.aerial);
+  result.all = [...new Set(pool)];
+  if (includeAerial !== false && !result.aerial) log('Plan set: no aerial could be had for the locality and site plans (stored, tile fallback and direct requests all failed); the sheets show the placeholder text.');
   return result;
 }

@@ -6,7 +6,7 @@
 //     | { ok: true, fits: false, shortfalls: [{ side, shortByM }], message }       cannot fit; no change should be made
 //     | { ok: false, reason, message }                                             no lot, no building or no setbacks
 
-import { lotOf, houseCentre, rotateHouse, translateHouse, suggestPosition, classifyEdges, NOT_LOADED } from '../model/placement.js';
+import { lotOf, houseCentre, rotateHouse, translateHouse, suggestPosition, classifyEdges, primaryFront, NOT_LOADED } from '../model/placement.js';
 import { buildingHull, orientedBox } from './lotplan.js';
 import { lotChecks, edgeWords } from './lot-checks.js';
 import { autoPose } from '../portal/auto-place.js';
@@ -34,7 +34,7 @@ export function fitHouse(project) {
   const hull = buildingHull(project);
   if (hull.length < 3) return { ok: false, reason: 'no_building', message: 'There is no building on the plan to position.' };
   const box = orientedBox(hull);
-  const front = classifyEdges(lot).find((e) => e.kind === 'front') || classifyEdges(lot).find((e) => e.kind === 'secondaryFront');
+  const front = primaryFront(classifyEdges(lot)) || classifyEdges(lot).find((e) => e.kind === 'secondaryFront');
   const cands = [0];
   if (box && front) {
     const edgeAngle = (Math.atan2(front.b.y - front.a.y, front.b.x - front.a.x) * 180) / Math.PI;

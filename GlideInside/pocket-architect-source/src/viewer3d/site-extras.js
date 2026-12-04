@@ -13,7 +13,7 @@ import { GeoBuilder, addOrientedBox } from './mesh-builder.js';
 import { makeMesh } from './model-util.js';
 import { layerOn } from './site-geom.js';
 import { LIFT, KERB_PROFILE, KERB_LAYBACK_LIP, KERB_WIDTH } from './levels.js';
-import { roadReserve, deriveDriveway, buildingHull, orientedBox } from '../site/lotplan.js';
+import { roadReserve, deriveDriveway, deriveDriveways, buildingHull, orientedBox } from '../site/lotplan.js';
 import { addDrawnWays } from './pave3d.js';
 import { pavementModel } from '../commercial/catalogue/pavements/logic.js';
 import { buildingsOf } from '../commercial/catalogue/buildings.js';
@@ -192,7 +192,8 @@ export function addSiteExtras(ctx, root, project, surf, { extent = null, tm = nu
   // The reserve is still needed to place the front door path and the driveway crossover end.
   const reserves = roadReserve(lot, { extendM: 60 });
   // A commercial site's drive is its own paved site works (asphalt), never the house driveway in concrete (owner 16/11/2026).
-  const dw = layerOn(lot, 'driveway') && project.mode !== 'commercial' ? deriveDriveway(project) : null;
+  const dws = layerOn(lot, 'driveway') && project.mode !== 'commercial' ? deriveDriveways(project) : []; // one per garage door facing the street
+  const dw = dws[0] || null;
   const streetDirs = reserves;
 
   // 2. Driveway, crossover, path to the front door ------------------------------------------------------------------------
@@ -201,8 +202,10 @@ export function addSiteExtras(ctx, root, project, surf, { extent = null, tm = nu
   const drivePolys = [];
   {
     const b = new GeoBuilder();
-    if (dw?.ok && !dw.manual) { // a saved drawn driveway is ignored (the tool is retired), in its own material
+    for (const dw of dws) {
+      if (!dw?.ok || dw.manual) continue; // a saved drawn driveway is ignored (the tool is retired), in its own material
       stats.driveway = true;
+      stats.driveways = (stats.driveways || 0) + 1; // one per garage door facing the street
       const half = dw.widthMm / 2;
       const left = [];
       const right = [];
@@ -393,7 +396,7 @@ export function addSiteExtras(ctx, root, project, surf, { extent = null, tm = nu
     const driveSide = dw?.ok ? G.dot(G.sub(dw.kerbPoint, a), u) : len / 2;
     const s = driveSide > len / 2 ? Math.max(1500, driveSide - dw.widthMm / 2 - 1500) : Math.min(len - 1500, driveSide + (dw?.widthMm || 3000) / 2 + 1500);
     // Placement check: the letterbox never stands on or beside paving (a driveway mouth, a crossover, an aisle). Slide it along the frontage to clear ground.
-    const pavedRings = [...(tm?.pavements?.areas || []).map((q) => q.polygon), dw?.polygon, dw?.crossover?.polygon, ...(dw?.extraPolygons || [])].filter((q) => q?.length > 2);
+    const pavedRings = [...(tm?.pavements?.areas || []).map((q) => q.polygon), ...dws.flatMap((d) => [d.polygon, d.crossover?.polygon, ...(d.extraPolygons || [])])].filter((q) => q?.length > 2);
     const nearPaving = (q) => pavedRings.some((poly) => G.pointInPolygon(q, poly) || poly.some((v, i) => G.projectToSegment(q, v, poly[(i + 1) % poly.length]).d < 1500));
     let sPos = s;
     if (nearPaving({ x: a.x + u.x * sPos, y: a.y + u.y * sPos })) {

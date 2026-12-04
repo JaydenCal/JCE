@@ -3,6 +3,7 @@
 //   Builder and client logins: the builder's logo and name lead the title block, with a small "Prepared with Glide Inside" credit.
 // Drawing numbers use the Glide Inside scheme GI-<project>-A-NNN. Dates on sheets are DD/MM/YYYY.
 
+import { sessionBuilder, sessionLogo } from '../brand-session.js';
 import { clean } from './kit.js';
 import { BRAND, LOGO_PNG } from '../../brand/logo.js';
 import { imageInfo } from '../pdf.js';
@@ -67,13 +68,13 @@ export function projectTitle(project) {
 export function brandOf(project, options = {}) {
   let builder = options.builder;
   if (builder === undefined) {
-    try { builder = typeof window !== 'undefined' ? window.__ps?.builder : null; } catch { builder = null; }
+    builder = sessionBuilder();
   }
   const tb = project?.titleBlock || {};
   const glide = imageInfo(LOGO_PNG);
   let userLogo = options.logo;
   if (userLogo === undefined) {
-    try { userLogo = typeof window !== 'undefined' ? window.__ps?.getLogo?.() : null; } catch { userLogo = null; }
+    userLogo = sessionLogo();
   }
   const asImg = (u) => { const i = u ? imageInfo(u) : null; return i && i.w > 0 && i.h > 0 ? i : null; };
   if (builder && (builder.name || builder.logo)) {
