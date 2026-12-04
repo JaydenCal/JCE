@@ -409,7 +409,7 @@
         PLANS.forEach(function (p) { var c = planCost(p, n); if (!pick || c < pick.c) pick = { p: p, c: c }; });
         var payg = cost(n);
         if (pick.c < payg) {
-          best.textContent = "Cheapest for " + n + " jobs: " + pick.p.name + " at " + money(pick.c + t * 15) + " a month, against " + money(sum) + " pay per job. Monthly plans are coming soon, contact us to be first.";
+          best.textContent = "Cheapest for " + n + " jobs: " + pick.p.name + " at " + money(pick.c + t * 15) + " a month, against " + money(sum) + " pay per job. Ask for this plan with your trial request, or email us.";
         } else {
           best.textContent = "Pay per job is the cheapest option at " + n + " jobs (" + money(payg + t * 15) + "). The monthly plans start to win from 6 jobs a month.";
         }
