@@ -30,7 +30,7 @@ test('QLD 600 m2 lot in an unknown council gets MP1.2 with the check with counci
   assert.match(p.side.clause, /MP1\.2/);
   assert.ok(p.side.quote && p.side.quote.length > 20, 'the quote stays available');
   assert.ok(p.side.sourceUrl, 'the source URL stays available for the rule source line');
-  assert.ok(p.garage && p.garage.minM === 0, 'class 10a exception');
+  assert.ok(p.garage && p.garage.minM == null && /side and rear boundaries only/.test(p.garage.note), 'class 10a exception noted, no 0 m garage street setback');
 });
 
 test('QLD MP1.2 side and rear grow with the building height, and no 4.5 m road setback option is coded', () => {

@@ -279,7 +279,7 @@ const mp12Rules = () => {
     garage: null, siteCoverMaxPercent: cover ? cover.value : null, siteCoverStatus: cover ? cover.status : null,
   });
   const c10aRule = mk('qld-qdc-mp12-004', c10a, {
-    garage: { minM: 0, note: 'Class 10a building may sit within the A2 side and rear clearances if the part within it is 4.5 m high or less with a mean height of 3.5 m or less, no more than 9 m long along any one boundary, and not closer than 1.5 m to a required window of a habitable room of an adjoining dwelling. Does not apply to a granny flat.' },
+    garage: { minM: null, note: 'No street setback reduction for garages: this class 10a note applies to side and rear boundaries only. Class 10a building may sit within the A2 side and rear clearances if the part within it is 4.5 m high or less with a mean height of 3.5 m or less, no more than 9 m long along any one boundary, and not closer than 1.5 m to a required window of a habitable room of an adjoining dwelling. Does not apply to a granny flat.' },
   });
   return [frontRule, cornerRule, sideRule, c10aRule];
 };
