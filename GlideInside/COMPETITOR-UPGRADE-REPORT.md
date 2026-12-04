@@ -24,7 +24,13 @@
 
 ## Unsure / for the owner
 - Capped monthly plans are kept labelled "coming soon" as the site already says; the brief says "optional". Confirm whether they are live.
-- Comparison cells for "typical" software on designs, branding, portal and handoff say "Varies by product" because no competitor facts were supplied.
-- "Charged per new project, not per address lookup" is inferred from per project billing.
 - The Log in menu has no profile login entry; the profile is saved from inside the design tool.
 - Builder "Who loads designs" answer says send us your plans; confirm the process.
+
+## Review fixes (second pass)
+- Comparison table cut to three rows stated for both sides (monthly cost, what you are charged for, pay model); "Varies by product" rows and the lookup limit implication removed. Glide Inside features stay in the "What your account includes" grid.
+- Journey: "build ready handoff" changed to "engineering handoff"; concept plan wording now "must be checked by a certifier and/or engineer"; step 5 names JCE Infrastructure, no certification claim.
+- Pricing note: "no contract" removed (not a supplied fact).
+- Home chooser: Subdivisions link removed (subdivision is not to be added to the home page); Developers card now links to Commercial, from A$50 a month.
+- Removed unused light-link class on dark sections (the .dark .link rule already gives the light accent).
+- Checked: no inbound links to #your-designs or #why; JSON-LD parses; no duplicate IDs; no overflow at 380 px or 1280 px.
