@@ -510,8 +510,11 @@ export function generateSiteWorks(project, opts = {}) {
         // Flush with a building, apron or the lot margin: a spine that sits hard against its neighbour leaves no sliver of ground between them.
         for (const a of blockers) for (const s of [a.s0 - carW / 2, a.s1 + carW / 2]) if (s >= lo && s <= hi) cand.push(s);
         cand.sort((p, q) => Math.abs(p - xs[0].s) - Math.abs(q - xs[0].s));
-        // Fewer spine positions are tried on a large lot: each one costs more there, and the nearest few decide the layout.
-        for (const s of cand.slice(0, (lot.areaM2 || 0) > LARGE_LOT_M2 ? 10 : 30)) {
+        // On a large lot each spine position costs more, so the search stops after the nearest 10 once a layout there meets the demand. When none of
+        // them does, the rest are still tried (stopping at 10 regardless lost a quarter of the bays on a 22,500 m2 self storage lot).
+        const large = (lot.areaM2 || 0) > LARGE_LOT_M2;
+        for (const [i, s] of cand.slice(0, 30).entries()) {
+          if (large && i >= 10 && bestAlt && bestAlt.count >= slotsWanted) break;
           const alt = tryField(s);
           if (betterField(alt, bestAlt, slotsWanted)) bestAlt = alt;
         }

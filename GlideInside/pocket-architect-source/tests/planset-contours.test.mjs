@@ -106,20 +106,20 @@ test('10: every site plan sheet draws at least three contour polylines and an RL
   }
 });
 
-test('contour labels are multiples of the interval and no sheet uses an interval finer than 0.5 m', async () => {
+test('contour labels are multiples of the interval and no sheet uses an interval finer than 0.25 m (owner decision 30/11/2026)', async () => {
   const { r, pages } = await commercialSet('warehouse', 'flat');
   const i = r.sheets.findIndex((s) => codeOf(s) === 'C100');
   const t = textOf(pages[i]);
-  assert.match(t, /Contours at 0\.5 m are an interpolation/);
-  assert.ok(!/0\.25 m/.test(t));
+  assert.match(t, /Contours at 0\.25 m are an interpolation/);
+  assert.ok(!/0\.1 m|0\.125 m/.test(t));
   const labels = rlLabels(pages[i]).filter((l) => l.size === 5.6 && l.angle !== 0).map((l) => Number(l.s));
   assert.ok(labels.length > 0);
-  for (const v of labels) assert.ok(Math.abs(v * 2 - Math.round(v * 2)) < 1e-9, `${v} is a multiple of 0.5`);
+  for (const v of labels) assert.ok(Math.abs(v * 4 - Math.round(v * 4)) < 1e-9, `${v} is a multiple of 0.25`);
 });
 
 test('near level ground: no contour lines, spot levels and a note', async () => {
   const p = commercialCase('warehouse', 'none');
-  withTerrain(p, { w: 60000, d: 100000, fall: 0.2, cross: 0, bump: 0, base: 100.15 });
+  withTerrain(p, { w: 60000, d: 100000, fall: 0.08, cross: 0, bump: 0, base: 100.1 }); // 100.10 to 100.18: no 0.25 m contour crosses it
   const { Rec, pages } = recordingPDF();
   const r = await exportPlanSet({ project: p, kind: 'commercial', download: false, jsPDF: Rec, fetchSite: null, date });
   const i = r.sheets.findIndex((s) => codeOf(s) === 'C100');
