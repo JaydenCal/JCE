@@ -18,6 +18,13 @@ const QLD_CADASTRE = '(c) State of Queensland (Department of Resources), Cadastr
 
 export const INDICATIVE = 'Boundaries are from the cadastre and are indicative only. A registered survey is required for design, approval or construction.';
 
+/** "Aerial 2014" from the capture date the server carries (site.lot.aerial.captureDate), or '' when the lot has no dated aerial. */
+export function aerialDateLabel(lot) {
+  const d = lot?.aerial?.captureDate || lot?.provenance?.aerial?.captureDate;
+  const y = String(d || '').match(/(?:19|20)\d{2}/);
+  return lot?.aerial && y ? `Aerial ${y[0]}` : '';
+}
+
 // Lines to print under the plan: [{ id, text }]. `lot` is site.lot.
 export function siteCredits(lot) {
   if (!lot) return [];

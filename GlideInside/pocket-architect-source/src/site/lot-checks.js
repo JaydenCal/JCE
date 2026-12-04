@@ -9,6 +9,7 @@
 
 import { clearances, clearanceToEdge, inwardNormalOf } from './lotplan.js';
 import { classifyEdges, lotOf, checkSetbacks } from '../model/placement.js';
+import { commonPropertyInfo } from './common-property.js';
 import * as G from '../model/geometry.js';
 
 const TOL_M = 0.005;
@@ -32,6 +33,7 @@ export function lotChecks(project) {
   const none = { status: 'none', crossesBoundary: false, messages: [], breachWallIds: new Set(), edges: [] };
   const lot = lotOf(project);
   if (!lot) return none;
+  if (commonPropertyInfo(lot)) return { ...none, status: 'common-property' }; // shared common property: no setbacks or placement checks
   const c = clearances(project);
   if (c.status === 'no_building' || c.status === 'no_lot') return { ...none, status: c.status };
   const edges = classifyEdges(lot);
@@ -98,6 +100,7 @@ export const TOO_BIG = 'Too big for this block';
 export function setbackStatusLine(project) {
   const lot = lotOf(project);
   if (!lot) return { state: 'none', text: '' };
+  if (commonPropertyInfo(lot)) return { state: 'check', text: 'Shared common property, setbacks do not apply' };
   const c = clearances(project);
   if (c.status === 'no_building' || c.status === 'no_lot') return { state: 'none', text: '' };
   const crosses = c.rows.some((r) => r.clearanceM < -TOL_M);

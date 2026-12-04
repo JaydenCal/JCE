@@ -17,6 +17,7 @@ import { createLayer } from './ui/modal.js';
 import { createFlows } from './ui/flows.js';
 import { createTopbarUI } from './ui/topbar.js';
 import { createAssistant } from './ui/assistant.js';
+import { exportGate } from './export-gate.js';
 import { runExport, exportLabel, EXPORT_ITEMS, isLocalHost, coverImage, loadJsPDF } from './export-client.js';
 import { openOrderRequest, jobOf } from './ui/order-request.js';
 import { normaliseCredits } from './credits.js';
@@ -312,13 +313,14 @@ export function createPremium(store, options = {}) {
   /** Phone Export sheet and any other caller: the lead form once, then the file. Resolves the download result, or null while the form is open. */
   async function exportFree(type, { surface = 'desktop' } = {}) {
     if (store.readOnly) { layer.notify('This shared design is view only, so nothing can be exported from it.', 'info', 6000); return null; }
+    { const g = exportGate(store.project, type); if (g.blocks.length) { layer.notify(g.blocks[0], 'error', 10000); return null; } } // before the lead form: nothing to fill in for a file that cannot be made
     if (!planSetFree()) return exportAs(type);
     if (alreadyGave(store.project?.id, undefined, { profile: signedProfile() })) {
       try {
         const out = await downloadFreePlanSet({ surface, type });
         layer.notify(`${exportLabel(type)} downloaded as ${out.filename}.`, 'ok');
         return out;
-      } catch (e) { layer.notify(e?.message || 'That file could not be built. Try again.', 'error', 8000); return null; }
+      } catch (e) { if (e?.code !== 'EXPORT_CANCELLED') layer.notify(e?.message || 'That file could not be built. Try again.', 'error', 8000); return null; }
     }
     openFreePlanSetDialog({ type, surface });
     return null;
@@ -332,6 +334,7 @@ export function createPremium(store, options = {}) {
   async function exportAs(type) {
     if (!EXPORT_ITEMS.some((i) => i.type === type)) return null;
     if (store.readOnly) { layer.notify('This shared design is view only, so nothing can be exported from it. Use Make your own to start a design of your own.', 'info', 6000); return null; } // a view only share link never exports
+    { const g = exportGate(store.project, type); if (g.blocks.length) { layer.notify(g.blocks[0], 'error', 10000); return null; } }
     if (!allowedExports().includes(type)) {
       layer.notify('Your builder provides the PDF plans. Ask them if you need other file types.', 'info', 6000);
       return null;
@@ -343,7 +346,7 @@ export function createPremium(store, options = {}) {
           layer.notify(`${exportLabel(type)} downloaded as ${out.filename}.`, 'ok');
           topbar?.announce(`${exportLabel(type)} downloaded`);
           return out;
-        } catch (e) { layer.notify(e?.message || 'That file could not be built. Try again, or try a different format.', 'error', 8000); return null; }
+        } catch (e) { if (e?.code !== 'EXPORT_CANCELLED') layer.notify(e?.message || 'That file could not be built. Try again, or try a different format.', 'error', 8000); return null; }
       }
       openFreePlanSetDialog({ type });
       return null;
@@ -378,6 +381,8 @@ export function createPremium(store, options = {}) {
       return out;
     } catch (e) {
       if (isAuthLoss(e) && !dev()) authLost(e);
+      else if (e?.code === 'EXPORT_CANCELLED') { /* the person chose to go back */ }
+      else if (e?.code === 'EXPORT_BLOCKED') layer.notify(e.message, 'error', 10000);
       else if (e instanceof ApiError) layer.notify(friendlyError(e, { area: 'export', dev: dev() }), 'error', 8000);
       else {
         console.warn('[premium] export failed', e);

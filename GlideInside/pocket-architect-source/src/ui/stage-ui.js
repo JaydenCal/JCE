@@ -8,7 +8,7 @@ import { deleteLevelWithConfirm } from './level-actions.js';
 import { toast } from './toast.js';
 import { openFindBlock } from './find-block.js';
 import { CONFIG } from '../config.js';
-import { siteCredits } from '../site/credits.js';
+import { siteCredits, aerialDateLabel } from '../site/credits.js';
 
 export function createStageChips(el, store) {
   // The level chip is a small menu: switch level, add a level, rename the current one.
@@ -200,7 +200,8 @@ export function createMapCredit(stage, store) {
   let open = false;
   const body = h('div', { class: 'ps-credit-body', role: 'region', 'aria-label': 'Map data credits', hidden: true });
   const chip = h('button', { class: 'ps-credit-chip', type: 'button', 'aria-expanded': 'false', title: 'Map data credits', onclick: () => set(!open) }, 'Map data ⓘ');
-  const el = h('div', { class: 'ps-credit', hidden: true }, body, chip);
+  const dateTag = h('strong', { class: 'ps-credit-aerial', hidden: true, style: { marginRight: '8px', color: 'var(--ps-text,#1a1c20)' } });
+  const el = h('div', { class: 'ps-credit', hidden: true }, body, dateTag, chip);
   stage.append(el);
   function set(v) {
     open = v;
@@ -211,6 +212,9 @@ export function createMapCredit(stage, store) {
     const lot = store.project.site?.lot;
     const lines = lot ? siteCredits(lot).filter((c) => c.id !== 'setbacks') : [];
     el.hidden = !lines.length;
+    const ad = lot ? aerialDateLabel(lot) : '';
+    dateTag.textContent = ad;
+    dateTag.hidden = !ad;
     if (!lines.length) set(false);
     body.replaceChildren(...lines.map((c) => h('p', null, c.text)));
   }

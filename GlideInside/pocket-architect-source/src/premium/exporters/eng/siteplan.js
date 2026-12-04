@@ -4,6 +4,8 @@
 // hatched, driveway and crossover, road reserve with a red PHANTOM centreline, setback dimensions, FFL and NSL at the house corners,
 // boxed call outs, a legend and notes on the right. Every label goes through one registry so that text never lands on text.
 
+import { aerialDateLabel } from '../../../site/credits.js';
+import { unmetSetbackLines } from '../../export-gate.js';
 import { buildingKind, buildingNoun, buildingWord } from './building-kind.js';
 import * as G from '../../../model/geometry.js';
 import { terrainAt } from '../../../site/model.js';
@@ -272,6 +274,14 @@ export function drawSitePlan(doc, ctx) {
   const under = ctx.underlays?.site;
   const aerial = !!(under?.url && placeUnderlay(doc, under.url, under.rect || rect));
   const pal = paletteFor(aerial);
+  const aerialLabel = aerial ? aerialDateLabel(lot) : '';
+  if (aerialLabel) { // the capture year in bold on the aerial itself, bottom left, on a white tag so it reads on any ground
+    const r = under.rect || rect;
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+    const w = doc.getTextWidth(aerialLabel) + 3;
+    doc.setFillColor(255, 255, 255); doc.rect(r.x0 + 2, r.y1 - 8, w, 5.6, 'F');
+    doc.setTextColor(20, 20, 24); doc.text(aerialLabel, r.x0 + 3.5, r.y1 - 4);
+  }
   const field = new LabelField(rect);
   doc.setLineDashPattern([], 0);
   // The view title sits in a white tab at the top left. It is drawn last (so nothing covers it) and reserved now.
@@ -816,6 +826,8 @@ export function siteNotes(project, { aerial = false, sheet = null, focus = false
   if (aerial) out.push('The aerial underlay is reduced in resolution and is for orientation only. It is not for measurement. Cadastre drawn in red over the aerial.'.replace(lot?.source === 'upload' ? 'Cadastre drawn' : '', lot?.source === 'upload' ? 'Boundary drawn' : ''));
   if (lot?.setbacks) out.push(`Setbacks are indicative${lot.setbacks.council ? ` (${clean(lot.setbacks.council)})` : ''}. The sources, the figures provided and the items to confirm are on ${sheet ? `sheet ${sheet}` : 'the site analysis sheet'}. A figure marked check with council is not confirmed.`);
   else if (lot) out.push('Council setbacks are not loaded for this lot. The envelope is not shown.');
+  const unmet = unmetSetbackLines(project);
+  if (unmet.length) out.push(`Setbacks not met: ${unmet.join(' ')} Confirm with council.`);
   if (ground?.note) out.push(ground.note);
   else if (lot?.terrain || lot?.contours?.length) out.push(levelsNote(lot, { minor: 0.5 }));
   if (lot?.floorRL != null) out.push(`FFL ${lot.floorRL.toFixed(2)} m AHD ${lot.floorRLAuto ? `is assumed from the ground level at the ${buildingWord(project)}, not designed` : 'as set by the designer'}. NSL is the natural surface level from the terrain model at each ${buildingWord(project)} corner.`);

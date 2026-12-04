@@ -34,7 +34,7 @@ export function ensureFlowAerial(store, deps = {}) {
       let inner;
       try { inner = await fetchAerial(innerParams, opts); } catch { await new Promise((r) => setTimeout(r, deps.retryMs ?? 1500)); inner = await fetchAerial(innerParams, opts); } // one retry: the imagery service is busy now and then
       let wide = null;
-      if (Math.max(b.maxE - b.minE, b.maxN - b.minN) <= WIDE_SKIP_SPAN_M) { try { wide = await fetchAerial({ ...common, ...wideAerialParams(b, lot.state === 'NSW' ? WIDE_PX_NSW : WIDE_PX) }, { ...opts, timeoutMs: WIDE_AERIAL_TIMEOUT_MS }); } catch { /* optional */ } }
+      if (Math.max(b.maxE - b.minE, b.maxN - b.minN) <= WIDE_SKIP_SPAN_M) { try { wide = await fetchAerial({ ...common, ...wideAerialParams(b, lot.state === 'NSW' ? WIDE_PX_NSW : WIDE_PX) }, { ...opts, timeoutMs: Math.min(WIDE_AERIAL_TIMEOUT_MS, 15000) }); } catch { /* optional */ } }
       const warnings = [];
       const { aerialKey, aerialWideKey } = await storeAerials(store, { aerial: inner, aerialWide: wide }, warnings);
       if (!aerialKey) return false;

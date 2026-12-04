@@ -7,6 +7,7 @@ import { blobToDataUrl, downloadBlob } from './util.js';
 import { ApiError } from './api.js';
 import { termsForExport } from '../legal/terms-gate.js';
 import { aerialPayload } from './aerial-payload.js';
+import { assertExportable, confirmExportWarnings, ExportBlockedError } from './export-gate.js';
 
 export const EXPORT_ITEMS = [
   { type: 'pdf', label: 'PDF plans', hint: 'A3 sheets to scale, with schedules' },
@@ -93,7 +94,10 @@ export async function buildLocal(type, project, { config, catalogue, image = nul
  * options: { api, token, devUnlock, config, catalogue, getViewer, save }
  * `save(blob, filename)` defaults to a browser download and can be replaced in tests.
  */
-export async function runExport(type, project, { api, token, devUnlock = false, config, catalogue, getViewer = null, save = downloadBlob, portalServer = false, watermark = false, terms = null, onStage = null } = {}) {
+export async function runExport(type, project, { api, token, devUnlock = false, config, catalogue, getViewer = null, save = downloadBlob, portalServer = false, watermark = false, terms = null, onStage = null, confirmWarnings = confirmExportWarnings } = {}) {
+  // The one gate for every plan set export path: no lot or a building over the boundary stops here (ExportBlockedError); setbacks not met ask first.
+  const gate = assertExportable(project, type);
+  if (gate.warnings.length && !(await confirmWarnings(gate.warnings))) throw new ExportBlockedError('The export was cancelled.', 'EXPORT_CANCELLED');
   const stage = (t) => { try { onStage?.(t); } catch { /* progress is only a label */ } };
   stage('Taking the 3D picture');
   const image = type === 'pdf' ? await coverImage(getViewer) : null;
