@@ -481,9 +481,9 @@ export function deriveDriveway(project, opts = {}) {
         usedStored = true; // same strip maths as an edited path (constant width along a polyline)
         routed = true;
         autoPis = path.pts.slice(2, -2).map((q) => ({ x: q.x, y: q.y })); // the route's own bends, to seed an edit
-      } else if (!facing && door.kind === 'carport') {
+      } else if (!facing && door.kind === 'carport' && clear([P0, P3])) {
         // The router found no way round the house to a carport: fall back to a straight driveway from the street frontage to the carport entry
-        // (square to the frontage), rather than no driveway at all. The person can edit it with the driveway tool.
+        // (square to the frontage), rather than no driveway at all, but only when that line stays clear of the house. The person can edit it with the driveway tool.
         kerbEnd = P3;
         centre = [P0, P3];
         usedStored = true; routed = true; straightFallback = true;
