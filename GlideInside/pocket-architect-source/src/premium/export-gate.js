@@ -6,22 +6,25 @@
 
 import { lotOf } from '../model/placement.js';
 import { lotChecks } from '../site/lot-checks.js';
-import { commonPropertyInfo } from '../site/common-property.js';
+import { commonPropertyInfo, strataLotInfo } from '../site/common-property.js';
 
 export const GATED_TYPES = ['pdf', 'dxf'];
 export const NO_LOT_MESSAGE = 'No lot is loaded, so the plan set cannot be made yet. Find your address to load the lot, then export again.';
-export const OVER_BOUNDARY_MESSAGE = 'The house is over the lot boundary, so the plan set cannot be made yet. Move the house inside the boundary, then export again.';
+export const OVER_BOUNDARY_MESSAGE = 'The building is over the lot boundary, so the plan set cannot be made yet. Move it inside the boundary, then export again.';
 
 export class ExportBlockedError extends Error {
   constructor(message, code = 'EXPORT_BLOCKED') { super(message); this.name = 'ExportBlockedError'; this.code = code; }
 }
 
-/** exportGate(project, type) -> { blocks: [string], warnings: [string], setbackLines: [string] } */
+/** exportGate(project, type) -> { blocks: [string], warnings: [string], setbackLines: [string], notes: [string] }
+ *  notes: plan set notes that do not ask anything (a numbered NSW strata lot: setbacks may not apply). */
 export function exportGate(project, type = 'pdf') {
-  const out = { blocks: [], warnings: [], setbackLines: [] };
+  const out = { blocks: [], warnings: [], setbackLines: [], notes: [] };
   if (!GATED_TYPES.includes(type)) return out;
   const lot = lotOf(project);
   if (!lot) { out.blocks.push(NO_LOT_MESSAGE); return out; }
+  const strata = strataLotInfo(lot);
+  if (strata) out.notes.push(strata.message);
   const checks = lotChecks(project);
   if (checks.crossesBoundary) { out.blocks.push(OVER_BOUNDARY_MESSAGE); return out; }
   const cp = commonPropertyInfo(lot);

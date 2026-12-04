@@ -860,7 +860,7 @@ export function drawSite(doc, project, lot, { overAerial = false, turn = true, l
     ...(lsrc?.kv || []),
     ground0 ? null : ['Ground levels', 'None for this lot'],
     ['Setback check', cl.status === 'ok' ? 'Inside setbacks (indicative)' : cl.status === 'breach' ? 'Outside setbacks (indicative)' : 'Setbacks not loaded'],
-    ti.notes.limitLine ? ['Floor area limit', `${ti.notes.limitLine}${ti.checks.some((c) => c.kind === 'floorArea') ? ', not met' : ''}`] : null,
+    ti.notes.limitLine ? ['Floor area limit', `${ti.notes.limitLine}${ti.checks.some((c) => c.kind === 'floorArea') ? ', not met' : ti.checks.some((c) => c.kind === 'approvalFloorArea') ? ', approval needed' : ''}`] : null,
   ].filter(Boolean);
   const pavedSum = pavedSummary(project);
   const blocks = [legendBlock({ contours: gl.legend, paved: pavedSum.byMaterial, extra: overlayLegendItems(lot), ...drawnContext(lot), encroach: cl.status === 'breach', existing: exb.length > 0, drivesOff: drivewaysOff(project) })];

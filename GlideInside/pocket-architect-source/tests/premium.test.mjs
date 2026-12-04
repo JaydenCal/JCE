@@ -50,6 +50,9 @@ const resetStorage = (initial) => {
   return globalThis.window.localStorage;
 };
 
+// A plain lot well clear of the sample design, for the plan set export gate (no lot blocks a PDF or DXF).
+const BARE_LOT = () => ({ state: 'NSW', lotLabel: 'Lot 1 DP 1', boundary: [{ x: -30000, y: -30000 }, { x: 50000, y: -30000 }, { x: 50000, y: 50000 }, { x: -30000, y: 50000 }] });
+
 // A design built only through operations, as the app does.
 function sampleStore(id = 'p_prem1') {
   const store = createStore(createProject({ id, name: 'Smith residence', type: 'house' }), { opContext: { catalogue } });
@@ -112,6 +115,7 @@ test('7. a free-tier design cannot produce files: no token and no dev unlock is 
 
 test('exports: the token path posts the project (without the underlay image) and the dev path builds locally', async () => {
   const store = sampleStore();
+  store.project.site.lot = BARE_LOT(); // plan set exports need a lot (src/premium/export-gate.js)
   store.project.site.underlay = { image: 'data:image/png;base64,AAAA', scale: 1 };
   const payload = exportPayload(store.project);
   assert.equal(payload.site.underlay, null);
@@ -1022,6 +1026,7 @@ test('UI, warnings: the 95% banner shows once and is remembered; 13 the panel is
     out.placeholder = $('.psp-ai textarea').placeholder;
     S.run('set_finish', { target: 'roof', colour: 'steel-charcoal' });
     out.manual = S.project.finishes.roof.colour;
+    S.project.site.lot = { state: 'NSW', lotLabel: 'Lot 1 DP 1', boundary: [{ x: -30000, y: -30000 }, { x: 50000, y: -30000 }, { x: 50000, y: 50000 }, { x: -30000, y: 50000 }] }; // plan set exports need a lot
     $('.psp-menu-wrap > .psp-btn').click();
     await sleep(60);
     $('.psp-menu-item[data-type=dxf]').click(); await acceptTerms();

@@ -69,7 +69,8 @@ for (const r of consolidated.rules) {
   if (r.state === 'NSW' && council === 'STATE' && r.field === 'gfaMax' && r.pathway === 'complying') continue; // same 60 m2 as the DA pathway rule
   const v = parseValue(r);
   if (!v) continue;
-  if (r.field === 'totalFloorAreaMax' && r.use === 'secondary_dwelling') continue; // principal dwelling totals, not a granny flat limit
+  if (r.field === 'totalFloorAreaMax' && r.use === 'secondary_dwelling') continue;
+  if (/with secondary dwelling/i.test(String(r.pathway || ''))) continue; // e.g. the 4.8 m shed height: only for a shed in a secondary dwelling CDC, not a general shed limit // principal dwelling totals, not a granny flat limit
   if (r.conditions && r.conditions.totalFloorAreaOverM2) continue; // the over 150 m2 route (Logan 300 m2) is not the default limit
   const zones = Array.isArray(r.zones) ? r.zones : String(r.zones || 'all').split(',').map((s) => s.trim());
   const c = r.conditions || {};
@@ -110,18 +111,18 @@ const qldRules = {
 
 // NSW fallback setback rules by building type
 const lotBands = (vals, extra = {}) => [
-  { lotAreaMaxM2: 899.99, minM: vals[0], ...extra }, { lotAreaMinM2: 900, lotAreaMaxM2: 1499.99, minM: vals[1], ...extra }, { lotAreaMinM2: 1500, minM: vals[2], ...extra },
+  { lotAreaMaxM2: 900, minM: vals[0], ...extra }, { lotAreaMinM2: 900.01, lotAreaMaxM2: 1500, minM: vals[1], ...extra }, { lotAreaMinM2: 1500.01, minM: vals[2], ...extra },
 ];
 const SEPP_URL = 'https://legislation.nsw.gov.au/view/whole/pdf/inforce/2025-12-04/epi-2021-0714';
 const seppSecondary = {
   id: 'nsw-housing-sepp-sd', zones: ['R1', 'R2', 'R3', 'R4'], appliesTo: ['secondary_dwelling'], conditions: {},
   front: { minM: null, basis: 'fixed', note: 'Housing SEPP 2021 Sch 1 cl 7 (4.5 m under 900 m2, 6.5 m to 1500 m2, 10 m over), where fewer than 2 dwellings within 40 m on the same side', bands: lotBands([4.5, 6.5, 10]) },
-  secondaryFront: { minM: null, basis: 'fixed', note: 'Housing SEPP 2021 Sch 1 cl 7 (2 m under 600 m2, 3 m to 1500 m2, 5 m over)', bands: [{ lotAreaMaxM2: 599.99, minM: 2 }, { lotAreaMinM2: 600, lotAreaMaxM2: 1499.99, minM: 3 }, { lotAreaMinM2: 1500, minM: 5 }] },
+  secondaryFront: { minM: null, basis: 'fixed', note: 'Housing SEPP 2021 Sch 1 cl 7 (2 m under 600 m2, 3 m to 1500 m2, 5 m over)', bands: [{ lotAreaMaxM2: 600, minM: 2 }, { lotAreaMinM2: 600.01, lotAreaMaxM2: 1500, minM: 3 }, { lotAreaMinM2: 1500.01, minM: 5 }] },
   side: { minM: null, basis: 'fixed', note: 'Housing SEPP 2021 Sch 1 cl 9: 0.9 m (under 900 m2), 1.5 m, 2.5 m, plus 0.25 m for each metre of height over 3.8 m', bands: lotBands([0.9, 1.5, 2.5], { heightFormula: { perM: 0.25, aboveM: 3.8 } }) },
   rear: { minM: null, basis: 'fixed', note: 'Housing SEPP 2021 Sch 1 cl 10: 3 m (under 900 m2), 5 m, 10 m, plus 3 m for each metre of height over 3.8 m, capped at 8 m, 12 m and 15 m', bands: [
-    { lotAreaMaxM2: 899.99, minM: 3, heightFormula: { perM: 3, aboveM: 3.8, capM: 8 } },
-    { lotAreaMinM2: 900, lotAreaMaxM2: 1499.99, minM: 5, heightFormula: { perM: 3, aboveM: 3.8, capM: 12 } },
-    { lotAreaMinM2: 1500, minM: 10, heightFormula: { perM: 3, aboveM: 3.8, capM: 15 } }] },
+    { lotAreaMaxM2: 900, minM: 3, heightFormula: { perM: 3, aboveM: 3.8, capM: 8 } }, // SEPP bands: 450 to 900 inclusive, over 900 to 1500, over 1500
+    { lotAreaMinM2: 900.01, lotAreaMaxM2: 1500, minM: 5, heightFormula: { perM: 3, aboveM: 3.8, capM: 12 } },
+    { lotAreaMinM2: 1500.01, minM: 10, heightFormula: { perM: 3, aboveM: 3.8, capM: 15 } }] },
   garage: null,
   quote: 'no more than 60m2', clause: 'Sch 1 cl 7, 9, 10 (complying development, lot 450 m2 or more; indicative for a DA)', sourceUrl: SEPP_URL,
   dcp: 'Housing SEPP 2021', edition: 'in force 04/12/2025 (PDF)', confidence: 'high',

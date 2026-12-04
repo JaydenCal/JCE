@@ -6,6 +6,7 @@
 
 import { aerialDateLabel } from '../../../site/credits.js';
 import { unmetSetbackLines } from '../../export-gate.js';
+import { strataLotInfo, commonPropertyInfo } from '../../../site/common-property.js';
 import { buildingKind, buildingNoun, buildingWord } from './building-kind.js';
 import * as G from '../../../model/geometry.js';
 import { terrainAt } from '../../../site/model.js';
@@ -828,6 +829,7 @@ export function siteNotes(project, { aerial = false, sheet = null, focus = false
   if (lot?.setbacks) out.push(`Setbacks are indicative${lot.setbacks.council ? ` (${clean(lot.setbacks.council)})` : ''}. The sources, the figures provided and the items to confirm are on ${sheet ? `sheet ${sheet}` : 'the site analysis sheet'}. A figure marked check with council is not confirmed.`);
   else if (lot) out.push('Council setbacks are not loaded for this lot. The envelope is not shown.');
   { let ti = null; try { ti = typeChecks(project); } catch { ti = null; } if (ti?.limits) out.push(...ti.notes.notes); } // limit not met, council guidance and under 450 m2 notes
+  { const cp = commonPropertyInfo(lot); const st = strataLotInfo(lot); if (cp) out.push(cp.message); else if (st) out.push(st.message); } // common property, or a numbered NSW strata lot
   const unmet = unmetSetbackLines(project);
   if (unmet.length) out.push(`Setbacks not met: ${unmet.join(' ')} Confirm with council.`);
   if (ground?.note) out.push(ground.note);

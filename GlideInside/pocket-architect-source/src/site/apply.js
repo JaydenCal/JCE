@@ -102,6 +102,7 @@ async function lookupAndCommit(store, selection, { onStep, signal, fetchImpl, pr
     source: res.lot.sample ? 'sample' : String(res.lot.state || '').toLowerCase(),
     warnings,
   });
+  for (const w of lot.warnings || []) if (!warnings.includes(w)) warnings.push(w); // the common property or strata lot note, shown with the other lot warnings
   commitLot(store, lot, { label: 'Find my block', aerialKey, aerialWideKey });
   if (res.contoursPromise) followContours(store, lot, res.contoursPromise, { fetchImpl, apiLot: res.lot });
   if (res.aerialWidePromise && aerialKey) followWideAerial(store, lot, aerialKey, res.aerialWidePromise);

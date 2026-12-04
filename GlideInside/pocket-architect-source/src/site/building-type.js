@@ -76,7 +76,7 @@ export function pickLimits(typeRules, input = {}) {
   const state = String(input.state || 'NSW').toUpperCase();
   const area = isNum(input.lotAreaM2) ? input.lotAreaM2 : null;
   const slug = input.councilSlug || null;
-  const all = (typeRules && Array.isArray(typeRules.limits) ? typeRules.limits : []).filter((l) => l.state === state && l.buildingType === bt && l.status !== 'rejected');
+  const all = (typeRules && Array.isArray(typeRules.limits) ? typeRules.limits : []).filter((l) => l.state === state && l.buildingType === bt && l.status !== 'rejected' && !/with secondary dwelling/i.test(String(l.pathway || '')));
   const pick = (field) => {
     const cands = [];
     for (const l of all) {
@@ -116,7 +116,7 @@ export function pickLimits(typeRules, input = {}) {
   const ft = pick('fastTrackLotAreaMinM2');
   if (ft) { out.fastTrackLotAreaMinM2 = ft.l.limit; out.fastTrackRule = ft.l; }
   const ht = pick('heightMaxM');
-  if (ht) { out.heightMaxM = ht.l.limit; out.heightRule = ht.l; used.push(ht.l); }
+  if (ht) { out.heightMaxM = ht.l.limit; out.heightRule = ht.l; out.advisoryHeight = !!ht.l.advisory; used.push(ht.l); }
 
   // Secondary and unverified values are used, with the popup
   if (used.some((l) => l.status === 'secondary' || l.status === 'unverified')) { out.flagged = true; addPopup('guidance', GUIDANCE_POPUP); }
@@ -140,6 +140,7 @@ export function limitLabel(limits) {
   if (limits.floorAreaDefault) return `${fig} default limit, check with council`;
   const l = limits.floorAreaRule;
   const who = l ? (l.council === 'STATE' ? shortSource(l) : `${councilWord(l.council)} Council`) : '';
+  if (limits.advisoryFloorArea) return `${fig} without approval (${who}, check with council)`; // an exempt development threshold: over it needs approval, it is not a cap
   const tag = limits.flagged && l && l.status !== 'verified' ? ', check with council' : '';
   const pct = limits.floorAreaPercentOfPrincipal != null && limits.floorAreaMaxM2 === limits.floorAreaBaseM2 ? ` (or ${limits.floorAreaPercentOfPrincipal} percent of the main house)` : '';
   return `${fig} limit${pct} (${who}${tag})`;
@@ -182,7 +183,18 @@ export function limitChecks(limits, actual = {}) {
     out.push({ kind: 'lot', ruleName: ruleName(limits.lotRule), limit: limits.lotAreaMinM2, actual: actual.lotAreaM2, offers: [],
       text: `The lot is ${Math.round(actual.lotAreaM2)} m2. The minimum lot size for a ${word} is ${fmtNum(limits.lotAreaMinM2)} m2 (${ruleName(limits.lotRule)}). Check with council.` });
   }
-  if (isNum(limits.heightMaxM) && isNum(actual.heightM) && actual.heightM > limits.heightMaxM + 0.05) {
+  // Exempt development thresholds (NSW Codes SEPP sheds): over them the building needs council approval. A note, not a limit not met.
+  if (limits.advisoryFloorArea && isNum(limits.floorAreaMaxM2) && isNum(actual.floorAreaM2) && actual.floorAreaM2 > limits.floorAreaMaxM2 + 0.05) {
+    const rule = limits.floorAreaRule ? ruleName(limits.floorAreaRule) : '';
+    out.push({ kind: 'approvalFloorArea', ruleName: rule, limit: limits.floorAreaMaxM2, actual: actual.floorAreaM2, offers: [],
+      text: `This ${word} is ${fmtNum(actual.floorAreaM2)} m2. Over ${fmtNum(limits.floorAreaMaxM2)} m2 it needs council approval${rule ? ` (${rule})` : ''}. Check with council.` });
+  }
+  if (limits.advisoryHeight && isNum(limits.heightMaxM) && isNum(actual.heightM) && actual.heightM > limits.heightMaxM + 0.05) {
+    const rule = ruleName(limits.heightRule);
+    out.push({ kind: 'approvalHeight', ruleName: rule, limit: limits.heightMaxM, actual: actual.heightM, offers: [],
+      text: `This ${word} is ${fmtNum(actual.heightM)} m high. Over ${fmtNum(limits.heightMaxM)} m it needs council approval${rule ? ` (${rule})` : ''}. Check with council.` });
+  }
+  if (!limits.advisoryHeight && isNum(limits.heightMaxM) && isNum(actual.heightM) && actual.heightM > limits.heightMaxM + 0.05) {
     out.push({ kind: 'height', ruleName: ruleName(limits.heightRule), limit: limits.heightMaxM, actual: actual.heightM, offers: ['smaller'],
       text: `This ${word} is ${fmtNum(actual.heightM)} m high. The height limit is ${fmtNum(limits.heightMaxM)} m (${ruleName(limits.heightRule)}). ${offers}` });
   }
@@ -197,7 +209,7 @@ export function limitChecks(limits, actual = {}) {
 export function planSetNotes(limits, checks = []) {
   if (!limits) return { limitLine: '', sourceLine: '', notes: [] };
   const notes = [];
-  for (const c of checks) notes.push(`Limit not met: ${c.text.replace(/ Choose a smaller design, or move it to the spot that fits\.$/, '')}`);
+  for (const c of checks) notes.push(/^approval/.test(c.kind) ? c.text : `Limit not met: ${c.text.replace(/ Choose a smaller design, or move it to the spot that fits\.$/, '')}`);
   if (limits.flagged) notes.push(GUIDANCE_POPUP);
   if (limits.under450) notes.push(UNDER_450_POPUP);
   return { limitLine: limits.label || '', sourceLine: limits.ruleSourceText || '', notes };

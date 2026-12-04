@@ -15,7 +15,7 @@
 //   setbacks: null, envelope: null                        hooks for the setback stage. Nothing is invented here.
 //   provenance { lot, aerial, elevation }                 what each layer came from and how far to trust it
 
-import { commonPropertyInfo } from './common-property.js';
+import { commonPropertyInfo, strataLotInfo } from './common-property.js';
 import { smoothTerraces } from './contours.js';
 import { initialAerial } from './aerial-pref.js';
 import { siteToPlan, planToSite, ringEdges, round } from './geo.js';
@@ -127,9 +127,13 @@ export function buildSiteLot({ lot, aerialMeta = null, aerialKey = null, aerialW
     sample: !!lot.sample,
     demo: !!lot.demo,
   };
-  const cp = commonPropertyInfo({ ...out, commonProperty: lot.lot.commonProperty ?? lot.commonProperty, lotType: lot.lot.lotType });
+  const cpIn = { ...out, commonProperty: lot.lot.commonProperty ?? lot.commonProperty, lotType: lot.lot.lotType, lotPlan: lot.lot.lotPlan };
+  const cp = commonPropertyInfo(cpIn);
   out.commonProperty = cp ? { kind: cp.kind, plan: cp.plan } : null; // a unit or strata complex: shared common property, no house setbacks
   if (cp) out.warnings = [...(out.warnings || []), cp.message];
+  const strata = cp ? null : strataLotInfo(cpIn); // a numbered NSW strata lot (unit or townhouse): setbacks may not apply, the checks still run
+  out.strataLot = strata ? { kind: strata.kind, plan: strata.plan } : null;
+  if (strata) out.warnings = [...(out.warnings || []), strata.message];
   out.floorRL = defaultFloorRL(out);
   const fr = deriveFrontage(out);
   out.frontEdges = fr.frontEdges;

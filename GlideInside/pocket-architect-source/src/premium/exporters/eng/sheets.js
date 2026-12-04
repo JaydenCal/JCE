@@ -327,8 +327,9 @@ export function drawAnalysis(doc, ctx) {
   const ti = typeInfo(project);
   if (ti.limits) {
     const fa = ti.checks.find((c) => c.kind === 'floorArea');
+    const faA = ti.checks.find((c) => c.kind === 'approvalFloorArea');
     fRows.splice(4, 0, ['Building type', cap(typeWord(ti.buildingType))]);
-    if (ti.notes.limitLine) fRows.splice(5, 0, ['Floor area limit', `${ti.notes.limitLine}${fa ? `. LIMIT NOT MET: ${fa.actual.toFixed(1)} m²` : ''}`]);
+    if (ti.notes.limitLine) fRows.splice(5, 0, ['Floor area limit', `${ti.notes.limitLine}${fa ? `. LIMIT NOT MET: ${fa.actual.toFixed(1)} m²` : ''}${!fa && faA ? `. Approval needed: ${faA.actual.toFixed(1)} m²` : ''}`]);
   }
   const t1 = table(doc, rx, y, [{ w: 40, head: 'ITEM' }, { w: rw - 40, head: 'DETAIL' }], fRows, { size: 7.6, lineH: 3.3, pad: 1.3 });
   y = t1.y + 9;
@@ -450,7 +451,7 @@ export function drawSchedules(doc, ctx, page, extra = {}) {
     for (const t of f.perLevel) rows.push([`${cap(t.level)} floor area`, `${t.indoor.toFixed(1)} m²`]);
     rows.push({ cells: ['Total internal floor area', `${f.total.toFixed(1)} m²`], bold: true, fill: PEN.band });
     const ti = typeInfo(project);
-    if (ti.notes.limitLine) rows.push({ cells: [`Floor area limit for a ${typeWord(ti.buildingType)}: ${ti.notes.limitLine}`, ti.checks.some((c) => c.kind === 'floorArea') ? 'NOT MET' : 'Met'], bold: true, fill: PEN.band });
+    if (ti.notes.limitLine) rows.push({ cells: [`Floor area limit for a ${typeWord(ti.buildingType)}: ${ti.notes.limitLine}`, ti.checks.some((c) => c.kind === 'floorArea') ? 'NOT MET' : ti.checks.some((c) => c.kind === 'approvalFloorArea') ? 'Approval needed' : 'Met'], bold: true, fill: PEN.band });
     if (f.outdoor > 0) rows.push(['Outdoor areas', `${f.outdoor.toFixed(1)} m²`]);
     if (f.garage > 0) rows.push(['Garage (included above)', `${f.garage.toFixed(1)} m²`]);
     rows.push(['Building footprint (ground level)', `${f.footprint.toFixed(1)} m²`]);

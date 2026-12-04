@@ -17,7 +17,7 @@ import { createLayer } from './ui/modal.js';
 import { createFlows } from './ui/flows.js';
 import { createTopbarUI } from './ui/topbar.js';
 import { createAssistant } from './ui/assistant.js';
-import { exportGate } from './export-gate.js';
+import { exportGate, ExportBlockedError } from './export-gate.js';
 import { runExport, exportLabel, EXPORT_ITEMS, isLocalHost, coverImage, loadJsPDF } from './export-client.js';
 import { openOrderRequest, jobOf } from './ui/order-request.js';
 import { normaliseCredits } from './credits.js';
@@ -400,7 +400,13 @@ export function createPremium(store, options = {}) {
     let blob = null;
     // The PDF attached to a "Send to JCE" request is a plan PDF too: the terms come first. Declined, it goes without the PDF.
     if (!(await planTermsGate.require({ context: 'send-to-jce' }))) return null;
-    await runExport('pdf', store.project, { api, token: bearer(), devUnlock: dev() || (portalOn() && !!state.portal.clientExports), portalServer: portalOn() && !!state.portal.serverExport, watermark: portalOn() && !!state.portal.watermark, config: cfg, catalogue, getViewer, save: (b) => { blob = b; }, terms: termsForExport() });
+    try {
+      await runExport('pdf', store.project, { api, token: bearer(), devUnlock: dev() || (portalOn() && !!state.portal.clientExports), portalServer: portalOn() && !!state.portal.serverExport, watermark: portalOn() && !!state.portal.watermark, config: cfg, catalogue, getViewer, save: (b) => { blob = b; }, terms: termsForExport() });
+    } catch (e) {
+      // no lot, a building over the boundary, or the person went back at the warnings: the request still goes, without the PDF
+      if (e instanceof ExportBlockedError) return null;
+      throw e;
+    }
     if (!blob) return null;
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let bin = '';

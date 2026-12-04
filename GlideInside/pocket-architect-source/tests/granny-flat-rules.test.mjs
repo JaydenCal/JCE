@@ -301,3 +301,27 @@ test('check step: the popup list comes from the project and a house has none', a
   p.placedHouse = { id: 'house_double', name: 'House' }; p.name = 'House';
   assert.deepEqual(typePopupsOf(p), []);
 });
+
+test('review fixes: SEPP band edges are inclusive at 900 m2 and 1500 m2', () => {
+  const rear = (areaM2, h) => pickRulesDetailed(null, { ...base, lotAreaM2: areaM2, buildingHeightM: h, buildingType: 'secondary_dwelling' }, { fallbacks }).picked.rear.minM;
+  assert.equal(rear(900, 3.5), 3, 'a 900 m2 lot is in the "450 to 900 m2" band');
+  assert.equal(rear(900, 6.5), 8, 'capped at 8 m on a 900 m2 lot');
+  assert.equal(rear(900.5, 3.5), 5);
+  assert.equal(rear(1500, 3.5), 5, 'a 1500 m2 lot is in the "over 900 to 1500 m2" band');
+  assert.equal(rear(1500.5, 3.5), 10);
+});
+
+test('review fixes: the 4.8 m shed height (secondary dwelling CDC only) is not a general shed limit; exempt shed thresholds say approval needed', () => {
+  assert.ok(!typeRules.limits.some((l) => l.buildingType === 'outbuilding' && l.limit === 4.8), 'not in the data');
+  const withCdc = { limits: [{ state: 'NSW', council: 'STATE', buildingType: 'outbuilding', field: 'heightMaxM', limit: 4.8, zones: ['R2'], conditions: {}, pathway: 'complying (with secondary dwelling CDC)', status: 'verified', source: {} }] };
+  assert.equal(pickLimits(withCdc, { state: 'NSW', buildingType: 'outbuilding', zone: 'R2', lotAreaM2: 600 }).heightMaxM, undefined, 'ignored even if present');
+  const shed = pickLimits(typeRules, { state: 'NSW', buildingType: 'outbuilding', zone: 'R2', lotAreaM2: 600 });
+  assert.equal(shed.floorAreaMaxM2, 20);
+  assert.equal(shed.advisoryFloorArea, true);
+  assert.match(shed.label, /^20 m2 without approval/);
+  const ck = limitChecks(shed, { floorAreaM2: 36, heightM: 3.6 });
+  assert.deepEqual(ck.map((c) => c.kind).sort(), ['approvalFloorArea', 'approvalHeight']);
+  for (const c of ck) { assert.match(c.text, /needs council approval/); assert.ok(!/[–—]|compliant/i.test(c.text)); }
+  const notes = planSetNotes(shed, ck).notes;
+  assert.ok(notes.every((n) => !/^Limit not met/.test(n)), 'an exempt threshold is not a limit not met');
+});
