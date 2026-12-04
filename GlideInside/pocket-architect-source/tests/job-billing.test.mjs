@@ -533,7 +533,9 @@ test('public copy: A$20 a job, no monthly fee, plans A$119 / A$219 / A$419 with 
   assert.match(fw, /fee: 419, inc: 40/);
   assert.doesNotMatch(fw, /fee: 149|fee: 249|fee: 449/);
   const toml = read('wrangler.toml');
-  for (const k of ['BUILDER_JOB_PRICE_ID', 'BUILDER_STARTER_PRICE_ID', 'BUILDER_PRO_PRICE_ID', 'BUILDER_TEAMS_PRICE_ID']) assert.ok(toml.includes(k), k);
+  // The price id settings are documented in server/README.md (the commented list in wrangler.toml now names only the secrets the live Worker already has).
+  const readme = read('server/README.md');
+  for (const k of ['BUILDER_JOB_PRICE_ID', 'BUILDER_STARTER_PRICE_ID', 'BUILDER_PRO_PRICE_ID', 'BUILDER_TEAMS_PRICE_ID']) assert.ok(readme.includes(k), k);
   assert.doesNotMatch(toml.split('\n').filter((l) => !l.startsWith('#') && /BUILDER_/.test(l)).join('\n'), /BUILDER_/, 'documentation only: no setting is enabled in the file');
 });
 

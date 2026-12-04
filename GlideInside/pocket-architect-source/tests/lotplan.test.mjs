@@ -229,3 +229,23 @@ test('battle axe lot (handle and body): the setback envelope is derived, so the 
   assert.equal(a.fits, true, 'a granny flat fits the body of a battle axe lot');
   assert.equal(chk.status, 'ok');
 });
+
+test('driveway: a carport the router cannot reach still gets a straight driveway from the street', () => {
+  // A 9 m wide lot with a granny flat and carport hard against both side setbacks: no way round the house, so the router fails.
+  const portal = { name: 'Narrow lot', polygonMm: [{ x: 0, y: 0 }, { x: 9000, y: 0 }, { x: 9000, y: 40000 }, { x: 0, y: 40000 }], frontEdgeIndices: [2], picked: SETBACKS, lot: '7', dp: 'DP 99' };
+  for (const rotation of [0, 180, 270]) {
+    const p = createProject({ name: 'Carport lot' });
+    p.site.lot = portalLotToSiteLot(portal, lotEnvelope(portal));
+    placeHouse(p, catalogue.createFromTemplate('granny_2bed_carport'), { x: 4500, y: 20000, rotation });
+    const d = L.deriveDriveway(p);
+    assert.equal(d.ok, true, `rotation ${rotation}: a driveway is drawn`);
+    assert.equal(d.door.kind, 'carport');
+    assert.equal(d.straightFallback, true);
+    assert.equal(d.centre.length, 2, 'straight: two points');
+    assert.ok(d.crossover.polygon.length >= 4);
+    const reserve = L.roadReserve(p.site.lot)[0];
+    const end = d.centre.at(-1);
+    const b = p.site.lot.boundary[reserve.edge];
+    assert.ok((end.x - b.x) * reserve.outward.x + (end.y - b.y) * reserve.outward.y > 0, 'reaches the kerb side of the frontage');
+  }
+});

@@ -104,7 +104,7 @@ test('8. top bar: lower priority buttons collapse into More before the bar wraps
   assert.equal(nameMinFor(1280), 180);
   assert.equal(nameMinFor(1536), 180);
   const t = read('src/ui/topbar.js');
-  assert.match(t, /collapse: \['\.ps-tut-q', roofBtn, siteBtn, statusSeg, fileGroup, levels\]/);
+  assert.match(t, /collapse: \['\.ps-tut-q', roofBtn, statusSeg, fileGroup, levels, siteBtn\]/); // the Site button is the last to collapse (it is the way into the site tools)
   assert.match(read('src/ui/topbar-more.js'), /function fit\(size\)/);
 });
 

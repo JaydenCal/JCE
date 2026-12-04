@@ -77,7 +77,23 @@ function chaikin(pts) {
 }
 
 /** Marching squares over a plan grid { cols, rows, cellMm, x0, y0, values } (row 0 at the north, plan y down). Output in plan mm. */
-function gridContours(g, { minor, major, smooth = true }) {
+/** The most nodes of a levels grid that are contoured at once. A finer grid (a large lot on a 1 m DEM) is read every nth node first: contours cost levels x nodes. */
+export const MAX_CONTOUR_NODES = 160000;
+
+/** The grid read every nth node in both directions so it holds at most `max` nodes (the same grid when it is small enough). */
+export function thinGrid(g, max = MAX_CONTOUR_NODES) {
+  const n = g.cols * g.rows;
+  if (!(n > max)) return g;
+  const step = Math.ceil(Math.sqrt(n / max));
+  const cols = Math.floor((g.cols - 1) / step) + 1;
+  const rows = Math.floor((g.rows - 1) / step) + 1;
+  const values = new Array(cols * rows);
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) values[j * cols + i] = g.values[j * step * g.cols + i * step];
+  return { cols, rows, cellMm: g.cellMm * step, x0: g.x0, y0: g.y0, values };
+}
+
+function gridContours(g0, { minor, major, smooth = true }) {
+  const g = thinGrid(g0);
   const grid = { cols: g.cols, rows: g.rows, cell: g.cellMm, x0: g.x0, y0: -g.y0, values: Array.from(g.values) };
   try { fillGaps(grid); } catch { return []; }
   const raw = marchContours(grid, { minor, major });

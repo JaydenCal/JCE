@@ -1,7 +1,12 @@
 // The lot pipeline must survive any upstream answer (incident 30/11/2026: Clarence Valley lots threw 500 in 86 ms, another hung for 30 s).
 // Only the lot polygon is required. Every optional layer fails soft with a warnings entry; a dead required query is 502/504 UPSTREAM.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+
+// The server's deadline and hedge timers are unref'd, so a lookup waiting on one would let the runner see an empty event loop and cancel the test:
+// a ref'd interval keeps the loop alive for the whole file.
+const keepAlive = setInterval(() => {}, 250);
+after(() => clearInterval(keepAlive));
 import { createSite } from '../server/lib/site.js';
 import { createApp } from '../server/lib/app.js';
 import { createMemoryStore } from '../server/lib/store.js';
@@ -45,7 +50,8 @@ function mkUpstream(pt, modes = {}, log = []) {
     const url = new URL(String(input));
     const p = url.pathname;
     const env = url.searchParams.get('geometryType') === 'esriGeometryEnvelope' || String(init?.body || '').includes('esriGeometryEnvelope'); // the neighbour retry is a form POST
-    if (p.endsWith('NSW_Cadastre/MapServer/9/query')) {
+    // The lot is asked of two services at once (the six.nsw.gov.au cadastre and the Spatial Services portal copy of it); both answer from the same data here.
+    if (p.endsWith('NSW_Cadastre/MapServer/9/query') || p.endsWith('NSW_Land_Parcel_Property_Theme/FeatureServer/8/query')) {
       return answer(env ? 'neighbours' : 'lot', (o = {}) => {
         const feats = [feat(lotRing, o.badattrs ? { lotnumber: null, planlabel: 12, lotidstring: null, planlotarea: 'x' } : pt.attrs)];
         if (env) {
@@ -191,8 +197,11 @@ test('lot: our own exception (not an upstream fault) is a 500 INTERNAL_ERROR and
     const pt = POINTS.egret;
     const url = `https://x.test/api/site/lot?lon=${pt.lon}&lat=${pt.lat}&state=NSW`;
     const store = createMemoryStore();
+    // A failing rate limit store is now logged and the lookup goes ahead (the limiter fails open), so our own bug is injected where nothing guards it:
+    // the clock the lookup reads once the upstream answer is being assembled.
     store.hitRate = async () => { throw new TypeError('our bug in the rate limiter'); };
-    const app = createApp({ config: { allowedOrigins: ['*'] }, store, fetchImpl: mkUpstream(pt, {}) });
+    let calls = 0;
+    const app = createApp({ config: { allowedOrigins: ['*'] }, store, fetchImpl: mkUpstream(pt, {}), now: () => { if (++calls > 3) throw new TypeError('our bug in the clock'); return Date.now(); } });
     const r = await app.handle(new Request(url));
     assert.equal(r.status, 500);
     assert.equal((await r.json()).code, 'INTERNAL_ERROR');

@@ -45,12 +45,12 @@ test('tileRange: a box inside one tile gives one tile; a box on a boundary spans
   assert.equal(two.cols, 2);
 });
 
-test('chooseZoom: z19 (about 0.26 m on the ground at 31 S) for a small lot, coarser for a big box, never over the tile cap', () => {
+test('chooseZoom: z20 (about 0.13 m on the ground at 31 S, the 0.14 m target) for a small lot, coarser for a big box, never over the tile cap', () => {
   const small = mgaBoxToWebBox(BOX, 56);
-  assert.equal(chooseZoom(small, LAT), 19);
+  assert.equal(chooseZoom(small, LAT), 20);
   const wide = mgaBoxToWebBox({ minE: C.e - 500, minN: C.n - 500, maxE: C.e + 500, maxN: C.n + 500 }, 56);
   const z = chooseZoom(wide, LAT);
-  assert.ok(z < 19 && z >= 15);
+  assert.ok(z < 20 && z >= 15);
   const r = tileRange(wide, z);
   assert.ok(r.cols * r.rows <= 64);
   assert.ok(tileRange(wide, z + 1).cols * tileRange(wide, z + 1).rows > 64, 'the next finer level would exceed 64 tiles');
@@ -59,7 +59,7 @@ test('chooseZoom: z19 (about 0.26 m on the ground at 31 S) for a small lot, coar
 
 test('planMosaic: the crop edges are the web box, tiles cover it, and the mosaic georeference lines up with the MGA box through warp', () => {
   const p = planMosaic(BOX, 56);
-  assert.equal(p.z, 19);
+  assert.equal(p.z, 20);
   assert.ok(p.tiles.length >= 1 && p.tiles.length <= 64 && p.tiles.length === p.cols * p.rows);
   const wb = mgaBoxToWebBox(BOX, 56);
   assert.ok(p.webBbox.minX <= wb.minX && p.webBbox.maxX >= wb.maxX && p.webBbox.minY <= wb.minY && p.webBbox.maxY >= wb.maxY);
@@ -72,7 +72,7 @@ test('planMosaic: the crop edges are the web box, tiles cover it, and the mosaic
   const sp = sourcePixelFor(meta, p.outWidthPx / 2 - 0.5, p.outHeightPx / 2 - 0.5);
   const mosX = (centre.x - (-20037508.342787 + p.x0 * 256 * p.webResolution)) / p.webResolution - p.crop.sx;
   assert.ok(Math.abs(sp.x - mosX) < 0.6, `${sp.x} vs ${mosX}`);
-  assert.ok(p.outWidthPx > 200 && p.mmPerPx > 250 && p.mmPerPx < 400);
+  assert.ok(p.outWidthPx > 200 && p.mmPerPx > 100 && p.mmPerPx < 200);
 });
 
 test('planMosaic: maxPx caps the output and maxTiles is honoured', () => {
@@ -107,7 +107,7 @@ test('server /aerial-tiles: a mosaic plan with georeference, attribution and a c
   const r = await get(`/aerial-tiles?state=NSW&srid=7856&bbox=${bboxQ}`);
   assert.equal(r.status, 200);
   const b = await r.json();
-  assert.equal(b.z, 19);
+  assert.equal(b.z, 20);
   assert.equal(b.tiles.length, b.cols * b.rows);
   assert.equal(b.meta.georef, 'web-mercator');
   assert.equal(b.meta.srid, 7856);
@@ -205,7 +205,7 @@ test('fetchAerialTiles: loads every tile with the limit, composes and warps to a
   };
   const out = await fetchAerialTiles(params, { fetchImpl: f, ...tileOpts() });
   assert.equal(seen.length, body.tiles.length);
-  assert.ok(seen.every((u) => /\/site\/tile\?state=NSW&z=19&x=\d+&y=\d+$/.test(u)));
+  assert.ok(seen.every((u) => /\/site\/tile\?state=NSW&z=20&x=\d+&y=\d+$/.test(u)));
   assert.equal(out.meta.georef, 'mga');
   assert.ok(out.blob instanceof Blob);
 });

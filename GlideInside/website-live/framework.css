@@ -914,3 +914,5 @@ h3,h4{font-family:var(--font);font-weight:700;letter-spacing:-.012em}
   .cine .hero-as .as-status{font-size:15px}
   .cine-side .hero-free{font-size:16px}
 }
+/* One "Open full editor" on a wide screen: the gold button inside the viewer does the job, so the bar above the frame keeps the link only on a phone. */
+@media (min-width:761px){.live-hero .lh-bar a.lh-edit,.live-hero .lh-bar .lh-tag{display:none}}

@@ -31,14 +31,14 @@ test('residential public set: C100A SITE PLAN NO AERIAL sits straight after C100
   const codes = r.sheets.map(codeOf);
   assert.deepEqual(codes, ['C000', 'C100', 'C100A', 'A100', 'A101', 'A200', 'A300', 'A301']);
   const i = codes.indexOf('C100A');
-  assert.equal(r.sheets[i].title, 'SITE PLAN NO AERIAL');
+  assert.equal(r.sheets[i].title, 'SITE PLAN: FLOOR LAYOUT (NO AERIAL)');
   assertClean(pages[i], 'public C100A');
   const t = textOf(pages[i]);
   assert.ok(/Glide Inside, ABN 11 549 431 925|ABN 11 549 431 925/.test(t), 'public title block');
   assert.ok(!/Powered by Glide Inside/.test(t));
   assert.ok(/FFL/.test(t) && /contour/i.test(t), 'levels and contours as on C100');
   // the cover drawing list names it and the page count agrees
-  assert.ok(textOf(pages[0]).includes('GI-L7DP99-C100A') && textOf(pages[0]).includes('SITE PLAN NO AERIAL'));
+  assert.ok(textOf(pages[0]).includes('GI-L7DP99-C100A') && textOf(pages[0]).includes('SITE PLAN: FLOOR LAYOUT (NO AERIAL)'));
   assert.equal(r.pages, pages.length);
   assert.deepEqual(planSetSheets({ project: residentialCase('mid'), lot: null, kind: 'site' }).map((s) => s.code).slice(0, 3), ['C000', 'C100', 'C100A']);
 });
@@ -81,7 +81,7 @@ test('commercial set: C100A EXISTING SITE AND LEVELS NO AERIAL follows C100, no 
 
 test('engineering set: a second SITE PLAN NO AERIAL sheet follows the site plan, numbers run on, no image, public and builder blocks', async () => {
   const plan = engineeringSheets(residentialCase('mid'), { catalogue });
-  assert.deepEqual(plan.list.slice(0, 3).map((s) => s.title), ['COVER SHEET AND DRAWING LIST', 'SITE PLAN', 'SITE PLAN NO AERIAL']);
+  assert.deepEqual(plan.list.slice(0, 3).map((s) => s.title), ['COVER SHEET AND DRAWING LIST', 'SITE PLAN', 'SITE PLAN: FLOOR LAYOUT (NO AERIAL)']);
   for (const opts of [{}, { builder }]) {
     const { Rec, pages } = recordingPDF();
     const bytes = await toEngineeringPDF(residentialCase('mid'), { jsPDF: Rec, catalogue, date, ...opts });
@@ -89,11 +89,11 @@ test('engineering set: a second SITE PLAN NO AERIAL sheet follows the site plan,
     assert.equal(sheets.length, pages.length);
     assert.deepEqual(sheets.map((s) => Number(s.number.slice(-3))), sheets.map((_, k) => k + 1), 'numbers run on');
     const t = textOf(pages[2]);
-    assert.equal(sheets[2].title, 'SITE PLAN NO AERIAL');
+    assert.equal(sheets[2].title, 'SITE PLAN: FLOOR LAYOUT (NO AERIAL)');
     assertClean(pages[2], 'eng A-003', true);
     assert.ok(opts.builder ? t.includes('Powered by Glide Inside') : t.includes('ABN 11 549 431 925'));
     assert.ok(/contour/i.test(t) && /FFL/.test(t));
-    assert.ok(/site plan no aerial/i.test(textOf(pages[0])), 'drawing list');
+    assert.ok(/site plan: floor layout \(no aerial\)/i.test(textOf(pages[0])), 'drawing list');
   }
 });
 

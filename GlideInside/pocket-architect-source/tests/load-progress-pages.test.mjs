@@ -84,7 +84,7 @@ test('guided flow, Find your lot: the bar names each step and ends done; a faile
     await page.fill('[data-ps=flow-address]', '16 Sample Street Calala');
     await page.press('[data-ps=flow-address]', 'Enter');
     await page.waitForFunction(() => document.querySelector('[data-ps=flow-lot-status]')?.classList.contains('gf-note--bad'), null, { timeout: 60000 });
-    const once = await page.evaluate(() => ({ bar: document.querySelector('[data-ps=flow-root] .ps-lp').hidden, text: [...document.querySelectorAll('[data-ps=flow-root]')[0].querySelectorAll('*')].filter((e) => !e.children.length && /government map service|could not be reached|lookup/i.test(e.textContent)).length }));
+    const once = await page.evaluate(() => ({ bar: document.querySelector('[data-ps=flow-root] .ps-lp').hidden, text: [...document.querySelectorAll('[data-ps=flow-root]')[0].querySelectorAll('*')].filter((e) => !e.children.length && /government map service|map service did not answer|could not be reached|lookup/i.test(e.textContent)).length }));
     assert.equal(once.bar, true, 'the bar is not showing the error as well');
     assert.equal(once.text, 1, 'the error text appears once');
   } finally { await browser.close(); srv.close(); }

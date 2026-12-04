@@ -49,7 +49,7 @@ import { existingBuildingsOf } from '../../../site/existing-buildings.js';
 void schemeColours;
 
 /** C100A: the no aerial site plan carries the floor layout of the dwelling inside its footprint (C100 keeps the hatched footprint). */
-export const SITE_CLEAN_TITLE = 'SITE PLAN – FLOOR LAYOUT (NO AERIAL)';
+export const SITE_CLEAN_TITLE = 'SITE PLAN: FLOOR LAYOUT (NO AERIAL)';
 export const PREVIEW_TITLE = 'PREVIEW, NOT TO SCALE';
 export const PREVIEW_FOOTER = 'Preview only, not to scale. The to-scale plan set is free with your details in the full tool.';
 

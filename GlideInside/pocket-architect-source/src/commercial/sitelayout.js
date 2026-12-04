@@ -22,6 +22,9 @@ import { polyArea } from './catalogue/pavements/geom.js';
 import { rowsSignature } from './estate.js';
 import { orientedWorks, isSkewed } from './sitelayout-oriented.js';
 
+/** Above this lot area (m2) the car park search tries fewer alternatives (a shopping centre site). */
+const LARGE_LOT_M2 = 20000;
+
 export const SITEWORKS_VERSION = 5; // 5: the car park is a spine aisle with double loaded cross aisles and contiguous bays (carpark-field.js); 4: 4: a building turned off the lot grid gets a car park, aisle, bays, hardstand lane and one drive laid out in its own frame (sitelayout-oriented.js)
 export const AISLE_MM = 6200;
 export const AISLE_TRUCK_MM = 7500;
@@ -466,7 +469,16 @@ export function generateSiteWorks(project, opts = {}) {
   const corridor = driveApron ? { s0: xs[0].s - xoverW / 2, s1: xs[0].s + xoverW / 2, t0: 0, t1: driveApron.t0 } : null;
   const queueOk = (s0, s1, t0, t1, spine) => (spine || t0 >= QUEUE_MM - 1) && okRect(s0, s1, t0, t1, spine);
   const clearOfCorridor = (s0, s1, t0, t1, spine) => queueOk(s0, s1, t0, t1, spine) && !(corridor && s0 < corridor.s1 - 1 && s1 > corridor.s0 + 1 && t0 < corridor.t1 - 1 && t1 > corridor.t0 + 1);
-  const tryField = (sp) => fillField({ spineFromStart: true, ok: clearOfCorridor, sp, spineW: carW, aisleW: carW, bayL, bayW, wanted: slotsWanted, near: mainPt, tStart: Math.abs(sp - xs[0].s) < 1 ? 0 : frontLand, tFirst: Math.max(frontLand, QUEUE_MM), tEnd: win.t1, sMin: win.s0, sMax: win.s1 });
+  // The comb is tried at up to 31 spine positions and every attempt asks the same questions of the lot, so the answers are kept between attempts
+  // (apronPad is fixed by then). On a large lot (a shopping centre site) the repeated checks took over 45 s in the browser (Grafton, 04/12/2026).
+  const okMemo = new Map();
+  const clearMemo = (s0, s1, t0, t1, spine) => {
+    const k = `${Math.round(s0)},${Math.round(s1)},${Math.round(t0)},${Math.round(t1)},${spine ? 1 : 0}`;
+    let v = okMemo.get(k);
+    if (v === undefined) { v = !!clearOfCorridor(s0, s1, t0, t1, spine); okMemo.set(k, v); }
+    return v;
+  };
+  const tryField = (sp) => fillField({ spineFromStart: true, ok: clearMemo, sp, spineW: carW, aisleW: carW, bayL, bayW, wanted: slotsWanted, near: mainPt, tStart: Math.abs(sp - xs[0].s) < 1 ? 0 : frontLand, tFirst: Math.max(frontLand, QUEUE_MM), tEnd: win.t1, sMin: win.s0, sMax: win.s1 });
   let field = null;
   if (slotsWanted > 0) {
     // First choice: one side aisle (or an aisle across the front) with rows facing the building, beside the drive and clear of the apron.
@@ -498,7 +510,8 @@ export function generateSiteWorks(project, opts = {}) {
         // Flush with a building, apron or the lot margin: a spine that sits hard against its neighbour leaves no sliver of ground between them.
         for (const a of blockers) for (const s of [a.s0 - carW / 2, a.s1 + carW / 2]) if (s >= lo && s <= hi) cand.push(s);
         cand.sort((p, q) => Math.abs(p - xs[0].s) - Math.abs(q - xs[0].s));
-        for (const s of cand.slice(0, 30)) {
+        // Fewer spine positions are tried on a large lot: each one costs more there, and the nearest few decide the layout.
+        for (const s of cand.slice(0, (lot.areaM2 || 0) > LARGE_LOT_M2 ? 10 : 30)) {
           const alt = tryField(s);
           if (betterField(alt, bestAlt, slotsWanted)) bestAlt = alt;
         }

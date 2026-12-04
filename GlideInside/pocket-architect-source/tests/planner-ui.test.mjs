@@ -106,7 +106,7 @@ test('viewer wiring: the card has Site plan PDF and House plan PDF buttons that 
   const src = readFileSync(new URL('../src/lotcard/lot-card.js', import.meta.url), 'utf8');
   assert.match(src, /'Site plan PDF'/);
   assert.match(src, /'House plan PDF'/);
-  assert.match(src, /exportPlanSet\(\{ project: store\.project, lot, kind, builderName/);
+  assert.match(src, /exportPlanSet\(\{ project: exportProject, lot: full \? lotOf\(exportProject\) : lot, kind, builderName/); // the export project (house plan set or site set) and the full or preview lot
   assert.match(src, /planset\/index\.js/);
   assert.match(src, /Search a NSW or QLD address/);
   assert.match(src + readFileSync(new URL('../src/site/upload/flow.js', import.meta.url), 'utf8'), /Concept only · Glide Inside/); // the foot line lives in the shared upload flow module

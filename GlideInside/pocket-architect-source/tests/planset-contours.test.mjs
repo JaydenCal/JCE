@@ -34,19 +34,19 @@ async function engSet(terrain) {
 const textOf = (page) => page.texts.map((t) => t.s).join('\n');
 const codeOf = (s) => s.no.split('-').pop();
 
-test('8: the finest interval is 0.5 m and chooseInterval follows the table', () => {
-  assert.equal(CONTOUR_FINEST_M, 0.5);
+test('8: the finest interval is 0.25 m (owner decision 30/11/2026) and chooseInterval follows the table', () => {
+  assert.equal(CONTOUR_FINEST_M, 0.25);
   const at = (r) => chooseInterval(r);
-  assert.deepEqual(at(0.5), { minor: 0.5, major: 2, decimals: 1 });
-  assert.deepEqual(at(1.5), { minor: 0.5, major: 2, decimals: 1 });
-  assert.deepEqual(at(3), { minor: 0.5, major: 2, decimals: 1 });
-  assert.deepEqual(at(5), { minor: 1, major: 5, decimals: 1 });
+  assert.deepEqual(at(0.5), { minor: 0.25, major: 1, decimals: 2 });
+  assert.deepEqual(at(1.5), { minor: 0.25, major: 1, decimals: 2 });
+  assert.deepEqual(at(5), { minor: 0.25, major: 1, decimals: 2 });
   assert.deepEqual(at(10), { minor: 1, major: 5, decimals: 1 });
   assert.deepEqual(at(20), { minor: 2, major: 10, decimals: 0 });
-  // The table as written before the owner cap is still reachable by the one constant.
-  assert.deepEqual(chooseInterval(0.5, { finest: 0.25 }), { minor: 0.25, major: 1, decimals: 2 });
-  // More than 40 levels steps the interval up.
-  assert.ok(Math.floor(100 / chooseInterval(100).minor) + 1 <= 40);
+  // The earlier 0.5 m table is still reachable by the one constant.
+  assert.deepEqual(chooseInterval(0.5, { finest: 0.5 }), { minor: 0.5, major: 2, decimals: 1 });
+  // More than 45 levels steps the interval up.
+  assert.ok(Math.floor(100 / chooseInterval(100).minor) + 1 <= 45);
+  assert.equal(intervalText({ minor: 0.25, major: 1 }), '0.25 m minor, 1.0 m major');
   assert.equal(intervalText({ minor: 0.5, major: 2 }), '0.5 m minor, 2.0 m major');
 });
 

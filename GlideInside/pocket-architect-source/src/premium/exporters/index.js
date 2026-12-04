@@ -3,6 +3,7 @@
 // only affects the 3D formats. Pure of DOM access, Node compatible.
 
 import { slugify } from './shared.js';
+import { yieldToMain } from '../../lib/idle.js';
 import { trialJsPDF, internalJsPDF } from './watermark.js';
 
 export const EXPORT_TYPES = {
@@ -66,6 +67,7 @@ async function packGlb(bytes) {
  * the default; style 'legacy' gives the earlier plan sheets, and is also the fallback if the engineering builder cannot run.
  */
 export async function buildPdfBytes(project, o) {
+  await yieldToMain(); // the page gets a turn before the heavy build starts (and again between its stages)
   if (project?.mode === 'commercial' && project.commercial) {
     // Commercial layouts: the commercial plan set (C000 to C104). The same gating applies as for any PDF (trial watermark via o.jsPDF, Plan Pack on the server).
     const { exportPlanSet } = await import('./planset/index.js');

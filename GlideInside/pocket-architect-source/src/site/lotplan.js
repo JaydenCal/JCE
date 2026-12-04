@@ -450,6 +450,7 @@ export function deriveDriveway(project, opts = {}) {
   let clear = (pts) => drivewayClear(pts, { lot, rings, door, r, wd });
   let storedInvalid = false;
   let routed = false;
+  let straightFallback = false; // the carport fallback: a straight driveway when the router found no way
   let autoPis = [];
   if (stored && !opts.ignoreStored) {
     const end = drivewayEndOnKerb(lot, r, stored.endOffsetMm, wd, onKerb);
@@ -480,6 +481,13 @@ export function deriveDriveway(project, opts = {}) {
         usedStored = true; // same strip maths as an edited path (constant width along a polyline)
         routed = true;
         autoPis = path.pts.slice(2, -2).map((q) => ({ x: q.x, y: q.y })); // the route's own bends, to seed an edit
+      } else if (!facing && door.kind === 'carport') {
+        // The router found no way round the house to a carport: fall back to a straight driveway from the street frontage to the carport entry
+        // (square to the frontage), rather than no driveway at all. The person can edit it with the driveway tool.
+        kerbEnd = P3;
+        centre = [P0, P3];
+        usedStored = true; routed = true; straightFallback = true;
+        autoPis = [];
       } else if (!facing) return { ok: false, reason: 'door_faces_away', door, storedInvalid };
     }
   }
@@ -524,7 +532,7 @@ export function deriveDriveway(project, opts = {}) {
   return {
     ok: true, widthMm: wd, centre, left, right, polygon, lengthMm: length, minRadiusM: Number.isFinite(rmin) ? rmin / 1000 : null,
     doorMid: P0, kerbPoint: kerbEnd, edge: r.edge, crossover, door, straight: Math.abs(G.dist(P0, kerbEnd) - length) < 5,
-    edited: usedStored && !routed, routed, autoPis, facing, storedInvalid, edgeStart: edgeA, edgeU: u, edgeLenMm: edgeLen, endOffsetMm: G.dot(G.sub(kerbEnd, edgeA), u), pis: usedStored && !routed ? stored.pis : [], radiusM: stored?.radiusM || 6,
+    edited: usedStored && !routed, routed, straightFallback, autoPis, facing, storedInvalid, edgeStart: edgeA, edgeU: u, edgeLenMm: edgeLen, endOffsetMm: G.dot(G.sub(kerbEnd, edgeA), u), pis: usedStored && !routed ? stored.pis : [], radiusM: stored?.radiusM || 6,
     insideLot: centre.every((c) => side(c) >= 0 || G.pointInPolygon(c, lot.boundary)),
   };
 }

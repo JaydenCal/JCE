@@ -156,7 +156,7 @@ test('browser: the export hangs, the lot still gets an aerial from the cached ti
     assert.ok(info.key, 'the lot has an aerial');
     assert.ok(state.log.some((p) => p.endsWith('NSW_Imagery/MapServer/export')), 'the export was tried first');
     assert.ok(state.tiles >= 1, 'tiles were fetched through the proxy');
-    assert.ok(info.mm > 200 && info.mm < 450, `about 0.3 m per pixel, got ${info.mm}`);
+    assert.ok(info.mm > 100 && info.mm < 200, `about 0.13 m per pixel (level 20 tiles), got ${info.mm}`);
     await page.waitForTimeout(2500);
     if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, 'guided-after-lookup.png') }); }
     await page.waitForSelector('[data-ps=flow-next]:not([disabled])', { timeout: 60000 }); // "This is my lot" is enabled once the lookup is done

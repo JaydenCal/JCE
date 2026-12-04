@@ -219,8 +219,8 @@ export function openPdfPreview({ layer, project, store = null, config = {}, cata
     el('span', { class: 'psp-grow' }),
     el('button', { class: 'psp-btn', type: 'button', onclick: () => close('done') }, 'Close'),
     entitled
-      ? el('button', { class: 'psp-btn psp-btn--primary', type: 'button', dataset: { act: 'download' }, onclick: async () => { close('download'); await onDownload?.(); } }, icon('download', 14), 'Download')
-      : el('button', { class: 'psp-btn psp-btn--primary', type: 'button', dataset: { act: 'unlock' }, onclick: () => { close('unlock'); onUnlock?.(); } }, icon(free ? 'download' : 'lock', 14), free ? GET_LABEL : `Unlock to download, A$${price}`),
+      ? el('button', { class: 'psp-btn psp-btn--primary psp-btn--lg', type: 'button', dataset: { act: 'download' }, onclick: async () => { close('download'); await onDownload?.(); } }, icon('download', 18), 'Download plans (PDF)')
+      : el('button', { class: 'psp-btn psp-btn--primary psp-btn--lg', type: 'button', dataset: { act: 'unlock' }, onclick: () => { close('unlock'); onUnlock?.(); } }, icon(free ? 'download' : 'lock', 18), free ? GET_LABEL : `Unlock to download, A$${price}`),
   ];
 
   const onResize = () => state.zoom === 'fit' && layoutView();
