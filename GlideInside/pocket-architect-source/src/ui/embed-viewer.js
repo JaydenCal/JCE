@@ -5,7 +5,7 @@
 //   parent -> app   { type: 'gi:find-address', address, pick? } same origin parent only; pick { label, state, lon, lat } is a suggestion the
 //                                                              visitor chose, used as is (no second search)
 //   app -> parent   { type: 'gi:ready' }                         the app is listening for gi:find-address
-//   app -> parent   { type: 'gi:status', state: 'loading' | 'step' | 'done' | 'error', message?, address?, retry?, step?, total?, label? }
+//   app -> parent   { type: 'gi:status', state: 'loading' | 'step' | 'done' | 'error', message?, address?, label? (lot label, e.g. "Sample lot"), retry?, step?, total?, label? }
 //                   'step' is sent as each real loading step begins: step (1 based), total and label ("Loading the lot boundary"). A page that
 //                   does not know 'step' ignores it; 'loading' still comes first and 'done' or 'error' always ends the load.
 
@@ -381,7 +381,7 @@ export function initEmbedViewer({ store, catalogue, shell, viewerMode, getViewer
       bar.tracker.step('place');
       if (viewerMode) { store.setUI({ view: '3d' }); await framed(); }
       bar.tracker.done();
-      postToParent({ type: 'gi:status', state: 'done', address: r.lot?.address || address });
+      postToParent({ type: 'gi:status', state: 'done', address: r.lot?.address || address, label: r.lot?.lotLabel || '' });
       return true;
     } catch (e) {
       if (e?.code === 'SUPERSEDED') return null; // the newer search reports for itself
@@ -389,7 +389,7 @@ export function initEmbedViewer({ store, catalogue, shell, viewerMode, getViewer
       if (timedOut && store.project.site?.lot && lotCommits() !== commits0) {
         if (viewerMode) { store.setUI({ view: '3d' }); framed().catch(() => {}); }
         bar.tracker.done();
-        postToParent({ type: 'gi:status', state: 'done', address: store.project.site.lot.address || address });
+        postToParent({ type: 'gi:status', state: 'done', address: store.project.site.lot.address || address, label: store.project.site.lot.lotLabel || '' });
         return true;
       }
       const message = e?.message || 'The address could not be loaded.';

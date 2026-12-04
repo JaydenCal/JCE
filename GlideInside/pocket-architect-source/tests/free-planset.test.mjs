@@ -77,13 +77,16 @@ test('the builder for the area comes from the lot\'s postcode, and is none when 
   assert.deepEqual(CONFIG.areaBuilders || {}, {}, 'no builder has an area yet');
 });
 
-test('details are remembered in this browser per design', () => {
+test('details are remembered in this browser and a later design skips the form', () => {
   const s = mem();
   assert.equal(rememberedLead(s), null);
   rememberLead(good, 'p1', s);
-  assert.equal(rememberedLead(s).suburb, 'Calala');
+  assert.equal(rememberedLead(s).name, 'Sam Citizen');
+  assert.equal(rememberedLead(s).email, 'sam@example.com');
+  assert.equal(rememberedLead(s).suburb, undefined, 'the suburb is not stored: a later design takes it from its own lot');
   assert.equal(alreadyGave('p1', s), true);
-  assert.equal(alreadyGave('p2', s), false, 'a second design asks again');
+  assert.equal(alreadyGave('p2', s), true, 'once a lead was saved in this browser a later design is not asked again (the stored lead is reused with that design\'s own suburb)');
+  assert.equal(alreadyGave('p2', mem()), false, 'a browser that has not given its details is asked');
 });
 
 test('the server saves a planset-free lead with no phone, and still checks a phone that is given', async () => {
@@ -207,7 +210,10 @@ test('premium.saveLead keeps the lead and still downloads when the server refuse
   const p = fs.readFileSync(path.join(SRC, 'src/premium/premium.js'), 'utf8');
   const i = p.indexOf('async function saveLead');
   const block = p.slice(i, p.indexOf('async function downloadFreePlanSet'));
-  assert.match(block, /queueLead\(body\)/);
+  // The lead goes through saveLeadWithRetry: one retry, then the lead is kept in this browser (queueLead) to be sent again on the next load.
+  assert.match(block, /saveLeadWithRetry\(body/);
+  const fp = fs.readFileSync(path.join(SRC, 'src/premium/free-planset.js'), 'utf8');
+  assert.match(fp.slice(fp.indexOf('export async function saveLeadWithRetry')), /queueLead\(/);
   assert.ok(!/throw new Error\([^)]*(connection|could not be saved)/.test(block), 'a refusal no longer blocks the download or blames the connection');
   assert.ok(!/check your connection/i.test(block));
   assert.match(block, /rememberLead/);

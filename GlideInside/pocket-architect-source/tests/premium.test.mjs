@@ -700,12 +700,13 @@ test('zip and the one-call export entry point', async () => {
   assert.equal(new DataView(zip.buffer, zip.byteOffset, zip.byteLength).getUint32(zip.byteLength - 22, true), 0x06054b50, 'end of central directory');
 
   const store = sampleStore();
-  assert.deepEqual(['pdf', 'dxf', 'glb', 'obj'].map((t) => exportFilename(t, store.project)), ['smith-residence-plans.pdf', 'smith-residence.dxf', 'smith-residence.glb', 'smith-residence-obj.zip']);
+  const on = new Date(2026, 11, 4); // PDF plans carry the date: <design>-<DD-MM-YYYY>-plans.pdf
+  assert.deepEqual(['pdf', 'dxf', 'glb', 'obj'].map((t) => exportFilename(t, store.project, on)), ['smith-residence-04-12-2026-plans.pdf', 'smith-residence.dxf', 'smith-residence.glb', 'smith-residence-obj.zip']);
   const dxf = await buildExport('dxf', store.project, { config: { disclaimer: 'x' }, catalogue });
   assert.equal(dxf.mime, 'application/dxf');
   assert.ok(dxf.bytes.length > 3000);
-  const pdf = await buildExport('pdf', store.project, { loadJsPDF: async () => jsPDF, config: {}, catalogue });
-  assert.equal(pdf.filename, 'smith-residence-plans.pdf');
+  const pdf = await buildExport('pdf', store.project, { loadJsPDF: async () => jsPDF, config: {}, catalogue, date: on });
+  assert.equal(pdf.filename, 'smith-residence-04-12-2026-plans.pdf');
   assert.equal(Buffer.from(pdf.bytes.subarray(0, 5)).toString(), '%PDF-');
   const glb = await buildExport('glb', store.project, { catalogue });
   assert.equal(glb.mime, 'model/gltf-binary');
@@ -1064,7 +1065,7 @@ test('UI, exports with a Plan Pack: all four files come from the server with the
     out.chip = text($('.psp-chip'));
     out.menuFoot = (() => { $('.psp-menu-wrap > .psp-btn').click(); return text($('.psp-menu-foot')); })();
   `);
-  assert.deepEqual(r.downloads, ['smith-residence-plans.pdf', 'smith-residence.dxf', 'smith-residence.glb', 'smith-residence-obj.zip']);
+  assert.deepEqual(r.downloads.map((n) => String(n).replace(/-\d{2}-\d{2}-\d{4}-plans/, '-plans')), ['smith-residence-plans.pdf', 'smith-residence.dxf', 'smith-residence.glb', 'smith-residence-obj.zip']);
   assert.deepEqual(r.calls, [['/export/pdf', 'project', true], ['/export/dxf', 'project', true], ['/export/glb', 'project', true], ['/export/obj', 'project', true]]);
   assert.equal(r.underlay, null);
   assert.equal(r.projectId, 'p_testpage');
@@ -1170,7 +1171,7 @@ test('7. UI, developer unlock (localhost only): exports are built in the browser
   `);
   assert.equal(r.scriptBefore, false, 'jsPDF is not loaded until a PDF is built');
   assert.equal(r.chip, 'Dev unlock');
-  assert.deepEqual(r.downloads.map((d) => d.name), ['smith-residence.dxf', 'smith-residence.glb', 'smith-residence-obj.zip', 'smith-residence-plans.pdf']);
+  assert.deepEqual(r.downloads.map((d) => d.name.replace(/-\d{2}-\d{2}-\d{4}-plans/, '-plans')), ['smith-residence.dxf', 'smith-residence.glb', 'smith-residence-obj.zip', 'smith-residence-plans.pdf']);
   assert.ok(r.downloads.every((d) => d.size > 2000), JSON.stringify(r.downloads));
   assert.match(r.scriptAfter, /vendor\/jspdf\/dist\/jspdf\.umd\.min\.js$/);
   assert.equal(r.jspdf, 'function');

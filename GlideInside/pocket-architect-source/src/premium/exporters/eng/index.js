@@ -2,6 +2,7 @@
 //   toEngineeringPDF(project, { jsPDF, image, aerial, config, catalogue, paper, date, scale, builder, logo }) -> Uint8Array
 // The result has a non-enumerable `layout`: { paper, mode, sheets: [{ number, title, scale, kind }], pages: [kind] }.
 
+import { yieldToMain } from '../../../lib/idle.js';
 import { withDerivedRoofs, withDesignRoofType } from '../../../model/derived-roof.js';
 import { withoutAerial } from '../../../site/aerial-pref.js';
 import * as G from '../../../model/geometry.js';
@@ -53,7 +54,7 @@ export function engineeringSheets(project, { paper = 'A3', scale = null, catalog
   const p = paperOf(paper || project.drawing?.paper);
   const contents = levels.map((l, i) => levelContent(project, l, i === 0, catalogue));
   const picked = chooseScale(contents, scale ?? project.drawing?.scale ?? 'auto', p.name);
-  const list = [{ kind: 'cover', title: 'COVER SHEET AND DRAWING LIST', scale: 'AS SHOWN' }, { kind: 'site', title: 'SITE PLAN', scale: 'AS SHOWN' }, { kind: 'site', clean: true, title: 'SITE PLAN – FLOOR LAYOUT (NO AERIAL)', scale: 'AS SHOWN' }];
+  const list = [{ kind: 'cover', title: 'COVER SHEET AND DRAWING LIST', scale: 'AS SHOWN' }, { kind: 'site', title: 'SITE PLAN', scale: 'AS SHOWN' }, { kind: 'site', clean: true, title: 'SITE PLAN: FLOOR LAYOUT (NO AERIAL)', scale: 'AS SHOWN' }];
   levels.forEach((l, i) => list.push({ kind: 'level', level: l, content: contents[i], title: `${ascii(l.name) || 'Level'} FLOOR PLAN`.toUpperCase(), scale: `1:${picked.scale} @ ${p.name}` }));
   list.push({ kind: 'roof', title: 'ROOF PLAN', scale: 'AS SHOWN' }, { kind: 'elevations', title: 'ELEVATIONS', scale: 'AS SHOWN' }, { kind: 'section', title: 'SECTION', scale: 'AS SHOWN' }, ...(has3d ? [{ kind: 'views3d', title: '3D VIEWS', scale: 'NTS' }] : []), { kind: 'analysis', title: 'SITE ANALYSIS AND SETBACKS', scale: 'NTS' });
   const n = scheduleCount(project);
@@ -133,6 +134,7 @@ export async function toEngineeringPDF(project0, options = {}) {
   const ctx = { colours: schemeColours(project), project, brand, unalign: aligned.unalign, date, total, paper: p.name, k: p.k, lot: project.site?.lot || null, image, catalogue, config, underlays: {}, terms: options.terms || null, extraCredit: options.aerialCredit || '', analysisNumber: plan.list.findIndex((s) => s.kind === 'analysis') + 1 || null };
   // Ground levels (the same model the 3D uses), shared by every plan sheet: contours, RL labels, floor levels.
   const lotG = project.site?.lot || null;
+  await yieldToMain(); // heavy steps follow one another: the page paints and answers clicks between them (a large lot is several seconds of work)
   ctx.levels = lotG ? levelsModel(project, lotG, { tm: await loadTerrainModel(project) }) : null;
   // One floor level for every sheet: when the lot has terrain but no set level, the 3D model's level is used everywhere (as the residential plan set does).
   if (ctx.levels?.has && lotG && lotG.floorRL == null) {
@@ -224,6 +226,7 @@ export async function toEngineeringPDF(project0, options = {}) {
     }
     ctx.hasAerial = Object.keys(ctx.underlays).length > 0;
   }
+  await yieldToMain();
   const hasBuilding = levelsSorted(project).some((l) => l.walls.length);
   let tris = [];
   if (hasBuilding) {
@@ -247,6 +250,7 @@ export async function toEngineeringPDF(project0, options = {}) {
   // options.onSheet({ n, total, title, phase }) reports progress and gives the page a turn between sheets (the preview shows "Drawing sheet n of N").
   for (const [i, s] of plan.list.entries()) {
     if (options.onSheet) await options.onSheet({ n: i + 1, total: plan.list.length, title: s.title, phase: 'draw' });
+    else await yieldToMain();
     if (i > 0) raw.addPage(p.format, 'landscape');
     doc.setLineDashPattern([], 0);
     const sctx = s.clean ? { ...ctx, underlays: {}, hasAerial: false, floor: true } : ctx; // the clean site plan carries no aerial image or aerial credit

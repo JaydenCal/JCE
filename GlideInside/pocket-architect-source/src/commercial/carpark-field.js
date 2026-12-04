@@ -16,6 +16,7 @@ export const BAY_L = 5400;
 export const AISLE_CAR = 6200;
 export const TURN_MM = 1000;
 export const MIN_ROW = 3;
+const MAX_AISLES_FULL = 8; // up to this many aisles a lot is scanned in full
 
 const cache = (fn) => { const m = new Map(); return (a, b, c, d, e) => { const k = `${Math.round(a)},${Math.round(b)},${Math.round(c)},${Math.round(d)},${e ? 1 : 0}`; let v = m.get(k); if (v === undefined) { v = !!fn(a, b, c, d, e); m.set(k, v); } return v; }; };
 
@@ -77,7 +78,10 @@ export function fillField(o) {
   const spL = sp - spineW / 2; const spR = sp + spineW / 2;
   const tEnd = o.tEnd; const tStart = o.tStart ?? 0;
   const period = 2 * D + A;
-  const maxCols = Math.max(1, Math.ceil(((o.sMax - o.sMin) || 100000) / bayW));
+  // A row never needs more bays than the whole demand, so the scan along an aisle stops there: on a very large lot (a shopping centre site) walking
+  // the full width of the lot for every aisle at every module offset froze the browser for over 45 s (Grafton, 04/12/2026).
+  const demand = Number.isFinite(o.wanted) && o.wanted > 0 ? Math.ceil(o.wanted) : Infinity;
+  const maxCols = Math.max(1, Math.min(Math.ceil(((o.sMax - o.sMin) || 100000) / bayW), demand + MIN_ROW));
   const opts = { A, D, bayW, maxCols };
   // The spine runs from the street as far as it stays free.
   let reach = tStart; let t0 = null;
@@ -124,15 +128,27 @@ export function fillField(o) {
   const evalOff = (off) => {
     const qa0 = tFirst + A / 2 + off;
     const list = [];
-    for (let qa = qa0; qa + A / 2 <= reach + 1; qa += period) { const a = aisleAt(qa); if (a && a.bays > 0) list.push(a); }
+    // Aisles are tried nearest the door first and the walk stops once there are bays to spare (3 times the demand, at least 6 aisles), so the work
+    // does not grow with the depth of the lot. A small lot never reaches the limit, so its result is unchanged.
+    const qas = [];
+    for (let qa = qa0; qa + A / 2 <= reach + 1; qa += period) qas.push(qa);
+    if (qas.length > MAX_AISLES_FULL) qas.sort((p, q) => Math.abs(p - nearT) - Math.abs(q - nearT));
+    let spare = 0;
+    for (const qa of qas) {
+      const a = aisleAt(qa);
+      if (a && a.bays > 0) { list.push(a); spare += a.bays; }
+      if (qas.length > MAX_AISLES_FULL && list.length >= 6 && spare >= 3 * demand) break;
+    }
     if (!list.length) return { score: -Infinity, off, list, pl: null };
     const pl = plan(list);
     const dn = Math.min(...pl.use.map((a) => Math.abs(a.qa - nearT)));
     return { score: pl.score - dn * 3e3, off, list, pl };
   };
   let best = null;
-  for (let off = 0; off < period; off += 400) { const r = evalOff(off); if (!best || r.score > best.score) best = r; }
-  if (best && best.pl) { const c0 = best.off; for (let off = Math.max(0, c0 - 400); off <= Math.min(period - 100, c0 + 400); off += 100) { const r = evalOff(off); if (r.score > best.score) best = r; } }
+  // The module offset is searched every 400 mm (every 800 mm on a deep lot, where each offset costs several times more; the refinement below still lands within 100 mm).
+  const coarse = reach - tFirst > 60000 ? 800 : 400;
+  for (let off = 0; off < period; off += coarse) { const r = evalOff(off); if (!best || r.score > best.score) best = r; }
+  if (best && best.pl) { const c0 = best.off; for (let off = Math.max(0, c0 - coarse); off <= Math.min(period - 100, c0 + coarse); off += 100) { const r = evalOff(off); if (r.score > best.score) best = r; } }
   if (!best || !best.pl) return null;
   const pick = { k: best.pl.k, cap: best.pl.cap };
   const ordered = best.pl.use;

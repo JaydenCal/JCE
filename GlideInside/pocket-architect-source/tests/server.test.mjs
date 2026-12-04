@@ -711,7 +711,7 @@ test('paid exports build real files for the entitled project only', async () => 
   assert.match(dxfText, /AC1009/);
   const pdf = await w.call('POST', '/api/export/pdf', { token, body: { project } });
   assert.equal(pdf.status, 200);
-  assert.equal(pdf.res.headers.get('content-disposition'), 'attachment; filename="smith-residence-plans.pdf"');
+  assert.match(pdf.res.headers.get('content-disposition'), /^attachment; filename="smith-residence-\d{2}-\d{2}-\d{4}-plans\.pdf"$/, 'the PDF is named <design>-<DD-MM-YYYY>-plans.pdf');
   const pdfBytes = Buffer.from(await pdf.res.arrayBuffer());
   assert.equal(pdfBytes.subarray(0, 5).toString(), '%PDF-');
   const obj = await w.call('POST', '/api/export/obj', { token, body: { project } });

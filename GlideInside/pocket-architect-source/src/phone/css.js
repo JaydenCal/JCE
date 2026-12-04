@@ -13,6 +13,7 @@ export const PHONE_CSS = `
 .ps-sheet-body{overflow:auto;padding:0 12px 14px;overscroll-behavior:contain}
 .ps-sheet-list{display:flex;flex-direction:column;gap:8px}
 .ps-sheet-item{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:10px 14px;text-align:left;border:1px solid var(--ps-border,#dcdde0);border-radius:12px;background:var(--ps-panel,#fff);color:inherit;font:inherit}
+.ps-sheet-item[data-ps="export-pdf"]{min-height:68px;border-width:2px;border-color:#e9b66f;background:#e9b66f;color:#1c1407}.ps-sheet-item[data-ps="export-pdf"] b{font-size:18px}.ps-sheet-item[data-ps="export-pdf"] small{color:#3a2b10;opacity:1}
 .ps-sheet-item[aria-pressed="true"]{border-color:var(--ps-accent,#1b4fd1);background:var(--ps-accent-soft,#e6ecfb)}
 .ps-sheet-item-t{display:flex;flex-direction:column;min-width:0}.ps-sheet-item-t b{font-size:16px}.ps-sheet-item-t small{color:var(--ps-muted,#5a5e66);font-size:13px}
 .ps-sheet-note{margin:0 0 10px;color:var(--ps-muted,#5a5e66)}

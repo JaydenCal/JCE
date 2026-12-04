@@ -116,7 +116,8 @@ test('1. cleanAerials keeps good pictures and drops anything unsafe, oversize or
   assert.equal(cleanAerials([{ ...good, extent: { x0: 0, y0: 0, x1: 0, y1: 5 } }]), null, 'an empty extent is dropped');
   assert.equal(cleanAerials([{ ...good, image: 'data:text/html;base64,AAAA' }]), null, 'not an image');
   assert.equal(cleanAerials([{ ...good, image: 'https://example.com/a.png' }]), null, 'not a data URL');
-  assert.equal(cleanAerials([good, good, good]).length, 2, 'at most two');
+  // The stored picture plus the locality and site pictures the browser settled: at most three are kept.
+  assert.equal(cleanAerials([good, good, good, good]).length, 3, 'at most three');
   assert.equal(cleanAerials(null), null);
 });
 

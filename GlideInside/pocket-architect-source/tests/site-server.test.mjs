@@ -1,5 +1,5 @@
 // Site lookup back end (server/lib/site.js) with a mocked upstream returning recorded-shape ArcGIS JSON and a synthetic TIFF DEM.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../server/lib/app.js';
 import { createMemoryStore, createD1Store } from '../server/lib/store.js';
@@ -12,6 +12,11 @@ try {
 } catch {
   /* no sqlite */
 }
+
+// The server's deadline and hedge timers are unref'd (they must never keep a Node process alive), so a lookup that is waiting on one of them
+// would let the test runner see an empty event loop and cancel the test. A ref'd interval keeps the loop alive for the whole file.
+const keepAlive = setInterval(() => {}, 250);
+after(() => clearInterval(keepAlive));
 
 const T0 = Date.UTC(2026, 10, 11, 1, 0, 0);
 const LON = 150.9301;
@@ -458,7 +463,8 @@ test('QLD: search uses the Addresses layer, lot uses cadastral parcels, zoning i
     const url = new URL(String(input));
     const p = url.pathname;
     const j = (b) => new Response(JSON.stringify(b), { status: 200 });
-    if (p.endsWith('/MapServer/0/query')) return j({ features: [{ attributes: { address: '5 EXAMPLE STREET, WEST END QLD 4810' }, geometry: { x: 146.8179, y: -19.259 } }] });
+    // QLD search uses the state composite geocoder (the Addresses layer LIKE queries took 6 to 25 s live, 02/12/2026)
+    if (p.endsWith('/GeocodeServer/findAddressCandidates')) return j({ candidates: [{ address: '5 Example Street, West End QLD 4810', score: 100, location: { x: 146.8179, y: -19.259 }, attributes: { Match_addr: '5 Example Street, West End QLD 4810', Addr_type: 'PointAddress', Score: 100 } }] });
     if (p.endsWith('/MapServer/4/query')) {
       const feats = [{ attributes: { lot: '7', plan: 'RP123', lotplan: '7RP123', lot_area: 720, tenure: 'Freehold', parcel_typ: 'Lot Type Parcel', locality: 'WEST END', shire_name: 'Townsville City' }, geometry: { rings: [qlot] } }];
       if (url.searchParams.get('geometryType') === 'esriGeometryEnvelope') feats.push({ attributes: { lot: '1', plan: 'SP9', lotplan: '1SP9', lot_area: 3000, tenure: 'Road', parcel_typ: 'Road', locality: 'WEST END' }, geometry: { rings: [ring(Q.e - 12, Q.n - 40, 24, 20)] } });
@@ -498,7 +504,7 @@ test('search routing: a state or postcode hint queries only that state, otherwis
     const calls = [];
     const { get } = mk({ calls });
     await (await get(`/search?q=${encodeURIComponent(q)}`)).json();
-    return { nsw: calls.some((c) => /NSW_Geocoded/.test(c)), qld: calls.some((c) => /LandParcelPropertyFramework/.test(c)) };
+    return { nsw: calls.some((c) => /NSW_Geocoded/.test(c)), qld: calls.some((c) => /QldCompositeLocator/.test(c)) };
   };
   assert.deepEqual(await hosts('12 smith street tamworth nsw'), { nsw: true, qld: false });
   assert.deepEqual(await hosts('12 smith street west end qld'), { nsw: false, qld: true });
@@ -566,7 +572,9 @@ test('search: a house number that does not exist shows the nearest numbers on th
   const body = await res.json();
   const labels = body.results.map((r) => r.label);
   assert.equal(labels[0], '29 Henrys Lane Tamworth NSW');
-  assert.deepEqual([...labels].sort(), ['27 Henrys Lane Tamworth NSW', '29 Henrys Lane Tamworth NSW', '33 Henrys Lane Tamworth NSW']);
+  // The numbered neighbours first, then (since 12/2026) one street level entry that asks the person to pick the block on the map.
+  assert.deepEqual(labels.filter((l) => /^\d/.test(l)).sort(), ['27 Henrys Lane Tamworth NSW', '29 Henrys Lane Tamworth NSW', '33 Henrys Lane Tamworth NSW']);
+  assert.ok(labels.length <= 4 && labels.slice(3).every((l) => /pick your block on the map/.test(l)));
 });
 
 test('aerial: wide request with maxpx caps the picture at 2048 px, separately cached; the old default is unchanged', async () => {

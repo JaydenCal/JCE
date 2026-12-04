@@ -83,6 +83,7 @@ export const CSS = `
 .psp-btn--danger { background: var(--psp-danger); border-color: var(--psp-danger); color: #fff; }
 .psp-btn--ghost { background: transparent; border-color: transparent; }
 .psp-btn--block { display: flex; width: 100%; }
+.psp-btn--lg { min-height: 48px; padding: 0 28px; font-size: 16px; font-weight: 700; border-radius: calc(var(--psp-radius) + 4px); box-shadow: 0 2px 10px rgba(0,0,0,.22); }
 .psp-btn--sm { min-height: 28px; padding: 0 9px; font-size: 12.5px; }
 .psp-btn--link { display: inline; min-height: 0; padding: 0; border: 0; background: none; color: var(--psp-accent); font: inherit; text-decoration: underline; white-space: normal; text-align: left; }
 .psp-btn--link:hover:not(:disabled) { background: none; text-decoration-thickness: 2px; }
@@ -288,6 +289,9 @@ textarea.psp-input { resize: vertical; min-height: 64px; }
 .psp-compose-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .psp-locked-box { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--psp-border-strong); border-radius: calc(var(--psp-radius) + 1px); background: var(--psp-bg2); }
 
+@media (pointer: coarse), (max-width: 640px) {
+  .psp-btn--lg { min-height: 54px; font-size: 17px; flex: 1 1 100%; }
+}
 @media (pointer: coarse) {
   .psp-btn { min-height: 40px; }
   .psp-btn--sm { min-height: 36px; }

@@ -205,6 +205,8 @@
       else if (m.state === "done") {
         live.progDone = live.progShown; var shownBar = live.progShown; if (shownBar) progress("done", m);
         setBusy(false); if (m.address) { live.last = m.address; syncEdit(); }
+        // The bar above the frame names the lot that is now showing (the page starts on "Sample lot").
+        document.querySelectorAll("[data-lh-title]").forEach(function (t) { var real = m.address && m.label !== "Sample lot"; t.textContent = real ? (m.label && m.address.indexOf(m.label) < 0 ? m.label + " \u00b7 " + m.address : m.address) : "Sample lot"; });
         var txt = m.address ? "Showing " + m.address : "";
         // The bar fills first and the "Showing" line follows once it has gone, so the two never sit on each other.
         if (shownBar) { searches.forEach(function (c) { if (c.prog && !c.prog.none) { c.status.textContent = ""; } else { c.status.textContent = txt; c.status.dataset.kind = ""; } }); clearTimeout(live.stT); live.stT = setTimeout(function () { setStatus(txt, ""); }, 750); } else setStatus(txt, "");
