@@ -38,6 +38,7 @@ import { buildingsOf } from './catalogue/buildings.js';
 import { commercialCardStats, zoneLine, unitList, commercialStatus, feasibilityHeadline, commercialSummaryLine, exteriorPose, unitWalkPose } from './card-model.js';
 import { createFinance } from '../finance/ui.js';
 import { summaryRows, costRows, money, CAVEAT, GST_NOTE, RENT_NOTE, SOURCES_TEXT, DATA_DATE, areaStatusLine } from './feasibility.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 const STYLE_ID = 'lc-style';
 const CC_STYLE_ID = 'cc-style';
@@ -472,7 +473,7 @@ export function createCommercialCard({ store, host, viewerHost = host, getApp = 
     viewsCompact.replaceChildren(...VIEWS.map(mkTab));
     root.dataset.room = selView === 'aerial' ? '0' : '1';
     const sample = lot.demo || lot.lotLabel === 'Sample lot';
-    const lotText = sample ? '' : `${lot.address || lot.lotLabel || ''}${lot.areaM2 ? ` · ${Math.round(lot.areaM2).toLocaleString('en-AU')} m²` : ''}`;
+    const lotText = sample ? '' : `${lot.address || lot.lotLabel || ''}${lotAreaM2Of(lot) ? ` · ${Math.round(lotAreaM2Of(lot)).toLocaleString('en-AU')} m²` : ''}`;
     shownText = lotText;
     if (document.activeElement !== findInput && !finding) {
       findInput.value = lotText;

@@ -595,16 +595,23 @@ export function suggestPosition(project, align = 'centre', { avoid = [], avoidMa
   let best = null;
   let bestWorst = null;
   let blocked = false;
-  const avoidPolys = (avoid || []).filter((o) => Array.isArray(o) && o.length >= 3).map((o) => grown(hullPts(o), avoidMarginMm));
+  const avoidPolys = (avoid || []).filter((o) => Array.isArray(o) && o.length >= 3).map((o) => { const g = grown(hullPts(o), avoidMarginMm); return { g, bb: G.bbox(g) }; });
   const move = (pts, dx, dy) => pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+  const fpHull = avoidPolys.length ? hullPts(fp.points) : null; // the hull of a moved footprint is the moved hull: worked out once, not per position
+  const hits = (dx, dy) => {
+    let h = null;
+    for (const o of avoidPolys) {
+      if (fbb.maxX + dx < o.bb.minX || fbb.minX + dx > o.bb.maxX || fbb.maxY + dy < o.bb.minY || fbb.minY + dy > o.bb.maxY) continue; // boxes apart
+      if (!h) h = move(fpHull, dx, dy);
+      if (h.length >= 3 && convexPolysOverlap(h, o.g)) return true;
+    }
+    return false;
+  };
   for (let i = Math.min(0, nx); i <= Math.max(0, nx) + 1; i++) {
     for (let j = Math.min(0, ny); j <= Math.max(0, ny) + 1; j++) {
       const dx = roundMm(dx0 + i * step);
       const dy = roundMm(dy0 + j * step);
-      if (avoidPolys.length) {
-        const h = hullPts(move(fp.points, dx, dy));
-        if (h.length >= 3 && avoidPolys.some((o) => convexPolysOverlap(h, o))) { blocked = true; continue; } // over (or too close to) an existing building
-      }
+      if (avoidPolys.length && hits(dx, dy)) { blocked = true; continue; } // over (or too close to) an existing building
       const worst = worstEncroachment(move(fp.points, dx, dy), fp.solids.map((s) => move(s, dx, dy)), env.polygon);
       if (worst <= TOL_MM) {
         const c = crit(dx, dy);

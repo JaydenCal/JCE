@@ -60,6 +60,7 @@ import { flowInProgress, portalDeepLink } from './flow/state.js';
 import { lotCommits } from './site/apply.js';
 import { createLoadTracker, withDeadline, RUN_TIMEOUT_MS } from './site/load-steps.js';
 import { viewerEmbedRequested, addressFromSearch, openFullEditor, sameAddress, initEmbedViewer, loadAddress, mountViewerChrome, takeHandoff } from './ui/embed-viewer.js';
+import { lotAreaM2Of } from './site/lot-area.js';
 
 const demoMode = () => CONFIG.embedMode === 'demo';
 // ?embed=1 or ?view=viewer: the cinematic single lot 3D view only (the home page frame). See src/ui/embed-viewer.js.
@@ -657,7 +658,7 @@ async function main() {
     api.addressLoad.then(() => tracker.done(), (e) => tracker.fail(e?.message || ''));
     api.addressLoad
       .then(({ lot }) => {
-        if (!startsFlow) toast(`${lot.lotLabel} added to your design (${Math.round(lot.areaM2)} m²).`, { kind: 'ok' });
+        if (!startsFlow) toast(`${lot.lotLabel} added to your design (${Math.round(lotAreaM2Of(lot) ?? lot.areaM2 ?? 0).toLocaleString('en-AU')} m²).`, { kind: 'ok' });
         if (wantCommercial) { goCommercial({ useClass: effectiveClass(store.project) || 'industrial' }); offerCommercial(store); }
       })
       .catch((e) => toast(e?.message || 'That address could not be loaded.', { kind: 'warn' }));

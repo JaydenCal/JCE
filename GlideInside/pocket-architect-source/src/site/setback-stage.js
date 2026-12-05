@@ -155,7 +155,9 @@ export async function ensureSetbacksResolved(project, { fetchImpl = null, base =
     if (customRulesOn(lot) || (lot.source === 'builder' && (lot.setbacks || lot.envelope))) return project;
     const key = setbackKey(lot, setbackInputsFor(project, lot));
     if (lot.setbacks && lot.setbacksKey === key) return project; // already resolved for this design
-    if (!lot.setbacks && lot.setbacksKey === key && lot.setbacksStatus === 'none' && !lot.setbacksDefault && !lot.envelope) return project; // resolved: there is no rule
+    // Already looked up for this design with no rule (none, or failed and on the default envelope): the panel shows the same, so the export does not
+    // wait again (a council lookup that timed out would otherwise hold every export for the full timeout).
+    if (!lot.setbacks && lot.setbacksKey === key && (lot.setbacksStatus === 'none' || lot.setbacksStatus === 'error')) return project;
     const res = await computeSetbacks(project, lot, { fetchImpl, base, timeoutMs });
     const next = applySetbackResult({ ...lot }, { setbacks: res.setbacks, envelope: res.envelope, key: res.key, attempts: res.attempts, error: res.error || (res.councilNotFound ? `council not found: ${res.councilNotFound}` : null), limits: res.limits || null });
     return { ...project, site: { ...project.site, lot: next } };

@@ -13,6 +13,7 @@ import { runUpload } from '../site/upload/flow.js';
 import { arrangeOnLoadWatching } from '../flow/arrange-on-load.js';
 import { createProgressBar } from './load-progress.js';
 import { withDeadline, RUN_TIMEOUT_MS } from '../site/load-steps.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 const STEPS = { lot: 'Finding the lot', aerial: 'Loading the aerial image', contours: 'Loading ground levels', busy: 'Busy, trying again' };
 let seq = 0;
@@ -129,7 +130,7 @@ export function createFindBlock(store, { onDone, autofocus = false, compact = fa
       const { lot, warnings } = await applySiteLookup(store, { label: '' }, { prefetched: await loadSampleSite({ commercial: store.project?.mode === 'commercial' }) });
       say('');
       sample.hidden = true;
-      toast(`${lot.lotLabel} added to your design (${Math.round(lot.areaM2)} m²).`, { kind: 'ok' });
+      toast(`${lot.lotLabel} added to your design (${Math.round(lotAreaM2Of(lot) ?? lot.areaM2 ?? 0).toLocaleString('en-AU')} m²).`, { kind: 'ok' });
       for (const w of warnings) toast(w, { kind: 'warn', timeout: 6000 });
       arrangeOnLoadWatching(store, { swap: false }).catch(() => {}); // the sample lot opens with the house fitting inside its setbacks
       if (!disposed) onDone?.(lot);
@@ -159,7 +160,7 @@ export function createFindBlock(store, { onDone, autofocus = false, compact = fa
       const { lot, warnings } = await withDeadline(applySiteLookup(store, pick, { signal: ctl.signal, deadlineAt: Date.now() + RUN_TIMEOUT_MS, onStep: (s) => { prog.step(s); say(`${STEPS[s] || s}`); } }), RUN_TIMEOUT_MS, { onTimeout: () => ctl.abort() });
       prog.done();
       say('');
-      toast(`${lot.lotLabel} added to your design (${Math.round(lot.areaM2)} m²).`, { kind: 'ok' });
+      toast(`${lot.lotLabel} added to your design (${Math.round(lotAreaM2Of(lot) ?? lot.areaM2 ?? 0).toLocaleString('en-AU')} m²).`, { kind: 'ok' });
       for (const w of warnings) toast(w, { kind: 'warn', timeout: 6000 });
       arrangeOnLoadWatching(store, { swap: false }).catch(() => {});
       if (!disposed) onDone?.(lot);
