@@ -179,7 +179,7 @@ export function lotFacts(project) {
   const items = [
     ['Address', clean(lot.address) || 'not given'],
     ['Lot and plan', [lot.lotNumber ? `Lot ${lot.lotNumber}` : '', lot.planLabel || ''].filter(Boolean).join(' ') || clean(lot.lotLabel) || 'not given'],
-    ['Lot area', area ? `${fmtArea(area.m2)}${area.source === 'registered' ? ' (registered)' : ' (from the mapped boundary)'}` : lot.areaM2 ? `${Math.round(lot.areaM2)} m²` : 'not given'],
+    ['Lot area', area ? `${fmtArea(area.m2)}${area.source === 'registered' ? ' (registered, title area)' : ' (computed from the boundary)'}` : lot.areaM2 ? `${Math.round(lot.areaM2)} m²` : 'not given'],
     ['Zoning', zone ? `${clean(zone)}${lot.zoning.instrument ? ` (${clean(lot.zoning.instrument)})` : ''}` : (lot.zoneNote ? clean(lot.zoneNote) : 'not known, check the council planning map')],
     ['Council', clean(lot.lga) || 'not given'], ['State', clean(lot.state) || 'not given'],
     ['Frontage', (lot.frontEdges || []).length ? `${lot.frontEdges.length} street edge${lot.frontEdges.length === 1 ? '' : 's'}${lot.cornerLot ? ', corner lot' : ''}${lot.frontageConfirmed ? '' : ' (not yet confirmed)'}` : 'not set'],

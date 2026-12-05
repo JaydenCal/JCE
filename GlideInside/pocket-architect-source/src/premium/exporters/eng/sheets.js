@@ -20,6 +20,8 @@ import { schemeById, effectiveSchemeId, schemeLine } from '../../../model/colour
 import { compassWord } from './views.js';
 import { typeChecks } from '../../../site/fit-rear.js';
 import { typeWord } from '../../../site/building-type.js';
+import { setbackMode, ruleSetLine, sideSource, missingInputHint } from '../../../site/setback-text.js';
+import { commonPropertyInfo, strataLotInfo } from '../../../site/common-property.js';
 
 // Granny flat and shed limits (site/building-type.js): empty for a house. Never throws.
 const typeInfo = (project) => { try { return typeChecks(project); } catch { return { buildingType: 'dwelling', limits: null, checks: [], popups: [], notes: { limitLine: '', sourceLine: '', notes: [] } }; } };
@@ -329,7 +331,11 @@ export function drawAnalysis(doc, ctx) {
     const fa = ti.checks.find((c) => c.kind === 'floorArea');
     const faA = ti.checks.find((c) => c.kind === 'approvalFloorArea');
     fRows.splice(4, 0, ['Building type', cap(typeWord(ti.buildingType))]);
-    if (ti.notes.limitLine) fRows.splice(5, 0, ['Floor area limit', `${ti.notes.limitLine}${fa ? `. LIMIT NOT MET: ${fa.actual.toFixed(1)} m²` : ''}${!fa && faA ? `. Approval needed: ${faA.actual.toFixed(1)} m²` : ''}`]);
+    const faRow = (ti.rows || []).find((r) => r.key === 'floorArea');
+    if (ti.notes.limitLine) fRows.splice(5, 0, ['Floor area limit', `${ti.notes.limitLine}${fa ? `. LIMIT NOT MET: ${fa.actual.toFixed(1)} m²` : ''}${!fa && faA ? `. Approval needed: ${faA.actual.toFixed(1)} m²` : ''}${faRow ? `. Measured ${faRow.measuredText}. ${faRow.resultText}.` : ''}`]);
+    // Every other limit with its figure, the measured value and Met or Not met (the distance from the house, lot size, height), never only the rule name
+    let at = ti.notes.limitLine ? 6 : 5;
+    for (const r of (ti.rows || []).filter((x) => x.key !== 'floorArea')) fRows.splice(at++, 0, [r.label, `Limit ${r.limitText}. Measured ${r.measuredText}. ${r.resultText}.${r.source ? ` Source: ${r.source}.` : ''}`]);
   }
   const t1 = table(doc, rx, y, [{ w: 40, head: 'ITEM' }, { w: rw - 40, head: 'DETAIL' }], fRows, { size: 7.6, lineH: 3.3, pad: 1.3 });
   y = t1.y + 9;
@@ -342,15 +348,18 @@ export function drawAnalysis(doc, ctx) {
   const topMm = Math.max(0, ...project.levels.map((l) => (l.elevation || 0) + (l.height || 0)));
   const tall = topMm > 4500; // parts of the building more than 4.5 m above ground
   const AMBER = [176, 104, 0];
+  const mode = setbackMode(lot);
   // One row per boundary name: a large lot has several edges of each kind, and the closest one decides
   const seen = new Map();
   for (const r of facts.clear.rows) { const k = String(r.label || '').toLowerCase(); if (!seen.has(k) || r.clearanceM < seen.get(k).clearanceM) seen.set(k, r); }
   const rows = [...seen.values()].map((r) => {
     const side = /side/i.test(r.label || '') || r.kind === 'side';
     const check = side && tall && r.status !== 'unknown';
-    let res = r.status === 'inside' ? 'Inside the indicative setback envelope' : r.status === 'outside' ? `Outside the indicative setback envelope by ${r.shortByM.toFixed(2)} m` : 'No setback rule loaded';
+    let res = mode !== 'council' ? 'Not checked, no council rule loaded' : r.status === 'inside' ? 'Inside the indicative setback envelope' : r.status === 'outside' ? `Outside the indicative setback envelope by ${r.shortByM.toFixed(2)} m` : 'Not checked, no rule for this side';
     if (check) res = r.status === 'outside' ? `CHECK. Outside the table minimum by ${r.shortByM.toFixed(2)} m. Parts over 4.5 m high need a larger side setback.` : 'CHECK. Table minimum met. Parts over 4.5 m high need a larger side setback that is not captured.';
-    const src = r.requiredM == null ? 'Council rule not loaded. Check with council.' : `${tbc(clean(r.source || 'Source not stated'))}${r.flagged || check || /\bcl\.?\s*[0-9]/i.test(String(r.source || '')) ? '. Indicative. Check with council.' : ''}`;
+    // Every side carries its source: the council scheme clause, or the State default (QDC MP1.1 and MP1.2, Codes SEPP), never blank
+    const srcText = r.requiredM == null ? '' : (tbc(clean(sideSource(lot, r.kind, r.source))) || clean(sideSource(lot, r.kind, r.source)));
+    const src = r.requiredM == null ? (mode === 'default' ? 'Council rule not loaded. A default indicative envelope is shown on the plan. Check with council.' : 'Council rule not loaded. Check with council.') : `${srcText}${r.flagged || check || /\bcl\.?\s*[0-9]/i.test(String(r.source || '')) ? '. Indicative. Check with council.' : ''}`;
     return { cells: [r.label.replace(/^./, (c) => c.toUpperCase()), r.requiredM != null ? `${r.requiredM.toFixed(2)} m` : '-', `${r.clearanceM.toFixed(2)} m`, res, src], colours: [PEN.ink, PEN.ink, PEN.ink, check ? AMBER : r.status === 'outside' ? PEN.envelope : r.status === 'inside' ? PEN.boundary : PEN.grey, PEN.ink] };
   });
   if (!rows.length) rows.push(['No building on the lot', '', '', '', '']);
@@ -360,9 +369,10 @@ export function drawAnalysis(doc, ctx) {
   doc.setFontSize(TXT.min);
   ink(doc, PEN.grey);
   const sb = lot.setbacks;
-  const basis = sb ? `Rule set: ${clean(sb.council || '')}, ${clean(sb.basis || '')}. ${clean(sb.source?.name || '')} (${clean(sb.source?.edition || '')}).` : 'No council setback rule set is loaded for this lot.';
+  const basis = sb ? clean(ruleSetLine(lot)) : mode === 'default' ? 'No council setback rule set is loaded for this lot. A default indicative envelope (6 m front, 0.9 m side, 3 m rear) is used and the setbacks are not checked.' : 'No council setback rule set is loaded for this lot.';
+  const hint = sb ? '' : missingInputHint(lot);
   const srcLine = [sb?.ruleSourceText, ti.notes.sourceLine].filter(Boolean).join(' ');
-  const note = wrap(doc, `${basis}${srcLine ? ` Rule source: ${clean(srcLine)}` : ''} Provided distances are the least distance from the building to each boundary, measured from the walls and rooms. A result here is not an approval.`, rw).slice(0, srcLine ? 14 : 7);
+  const note = wrap(doc, `${basis}${hint ? ` ${hint}` : ''}${srcLine ? ` Rule source: ${clean(srcLine)}` : ''} Provided distances are the least distance from the building to each boundary, measured from the walls and rooms. A result here is not an approval.`, rw).slice(0, srcLine ? 14 : 7);
   note.forEach((l, i) => doc.text(l, rx, y + i * 2.9));
   y += note.length * 2.9 + 7;
 
@@ -374,6 +384,7 @@ export function drawAnalysis(doc, ctx) {
   for (const w of sb?.warnings || []) confirm.push([plain(typeof w === 'string' ? w : w.text || w.message || ''), 'Council']);
   if (!(sb?.warnings || []).length && sb?.flag) confirm.push([plain(sb.flagReason || 'Setback figures are not yet confirmed with council'), 'Council']);
   for (const n of ti.notes.notes) confirm.push([clean(n), 'Council']);
+  { const cp = commonPropertyInfo(lot); const st = strataLotInfo(lot); if (cp || st) confirm.push([(cp || st).message, 'Owners corporation and council']); }
   confirm.push(['Bushfire attack level, flood, heritage and other overlays', 'Council or certifier']);
   confirm.push(['Easements, sewer and stormwater connection points, Before You Dig Australia plans', 'Surveyor and authorities']);
   confirm.push(['Registered survey: boundaries, levels, trees and existing structures', 'Registered surveyor']);

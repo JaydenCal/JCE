@@ -14,6 +14,7 @@ import { fitFacts } from '../site/fit-advice.js';
 import { extraWays } from '../site/pavedways.js';
 import { schemeColours } from '../model/colour-schemes.js';
 import { createAerialToggle } from '../ui/aerial-toggle.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 // Scene ----------------------------------------------------------------------------------------------------------------------------
 const num = Number.isFinite;
@@ -32,7 +33,7 @@ export function baseScene(project, shapes, labels, what) {
   const boundary = ringPts(lot?.boundary);
   if (boundary.length < 3) return null;
   const envelope = ringPts(lot.envelope);
-  const areaM2 = Number(lot.areaM2) || 0;
+  const areaM2 = lotAreaM2Of(lot) || 0;
   const name = lot.lotLabel || (lot.demo ? 'Sample lot' : 'Lot');
   return {
     boundary,

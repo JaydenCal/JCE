@@ -10,6 +10,7 @@ import { groundLevel, areaTotals } from './lot.js';
 import { levelContent } from '../drawing.js';
 import { drawCover3d } from './views3d.js';
 import { AREA, ENTITY, ABN, EMAIL, REV_TEXT, fit } from './frame.js';
+import { lotAreaM2Of } from '../../../site/lot-area.js';
 
 const GREY = [120, 124, 132];
 /** White wash over the aerial (60 percent): linework, labels and the red boundary read over it. */
@@ -383,7 +384,7 @@ export function drawCover(doc, ctx) {
   wrap(doc, ctx.projectTitle.toUpperCase(), 185).slice(0, 2).forEach((l) => { doc.text(l, X, y); y += 10; });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(11);
-  for (const t of [ctx.address, ctx.lotDp, ctx.lotLine ?? [lot?.lga, lot?.zoning?.code && `Zone ${lot.zoning.code}`, lot?.areaM2 && `${Math.round(lot.areaM2).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   ')]) {
+  for (const t of [ctx.address, ctx.lotDp, ctx.lotLine ?? [lot?.lga, lot?.zoning?.code && `Zone ${lot.zoning.code}`, lotAreaM2Of(lot) && `${Math.round(lotAreaM2Of(lot)).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   ')]) {
     if (!t) continue;
     doc.text(fit(doc, clean(t), 185), X, y);
     y += 6;

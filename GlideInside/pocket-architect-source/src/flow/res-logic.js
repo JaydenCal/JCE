@@ -15,6 +15,10 @@ import { typeChecks, floorAreaM2 as typeFloorAreaM2 } from '../site/fit-rear.js'
 import { typeWord } from '../site/building-type.js';
 import { rankFor } from '../lotcard/designs.js';
 import { moveHouseBy, turnHouseBy, settleSiteItems } from '../site/site-items.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
+import { setbackMode, missingInputHint } from '../site/setback-text.js';
+import { limitRowLine } from '../site/building-type.js';
+import { lotStrataNote } from '../site/common-property.js';
 
 export const INDICATIVE = 'Indicative only. Council makes the final call, so check with council before you rely on this.';
 
@@ -131,17 +135,19 @@ export function checkSummary(project) {
   if (!lot) return { ok: false, lines: ['Find your lot first.'] };
   const c = clearances(project);
   const st = placementStatus(project);
-  const lotArea = Number(lot.areaM2) || G.polygonArea(lot.boundary) / 1e6;
+  const lotArea = lotAreaM2Of(lot) || G.polygonArea(lot.boundary) / 1e6;
   const cover = coverageM2(project);
   const edges = classifyEdges(lot);
   const hasEnv = Array.isArray(lot.envelope) && lot.envelope.length >= 3;
   const breached = new Set((st.breaches || []).map((b) => b.kind));
-  const setbacksKnown = !!lot.setbacks || hasEnv;
+  // Only a loaded rule set can say Met or Not met. With no council rule (or only the default indicative envelope) every row reads "not checked",
+  // so the rows, the header and the text agree (live: a strata lot showed "Not met" rows under "setbacks not loaded").
+  const mode = setbackMode(lot);
+  const setbacksKnown = mode === 'council' || mode === 'envelope';
   const rows = c.rows.map((r) => {
-    const req = r.requiredM != null ? r.requiredM : hasEnv ? (DEFAULT_SETBACKS[r.kind] ?? null) : null;
-    // Never "met" while the setbacks are unknown (live 01/12/2026: every row said met with site.lot.setbacks empty): only a real or default envelope can say so.
-    const met = r.clearanceM < -0.005 ? false : !setbacksKnown ? null : r.status === 'inside' ? true : r.status === 'outside' ? false : hasEnv ? !breached.has(r.kind) : null;
-    return { edge: r.edge, kind: r.kind, label: `${KIND_TITLE[r.kind] || 'Edge'} boundary`, clearanceM: r.clearanceM, requiredM: req, met };
+    const req = r.requiredM != null ? r.requiredM : mode === 'default' || mode === 'envelope' ? (DEFAULT_SETBACKS[r.kind] ?? null) : null;
+    const met = !setbacksKnown ? null : breached.has(r.kind) ? false : r.clearanceM < -0.005 ? false : r.status === 'inside' ? true : r.status === 'outside' ? false : mode === 'envelope' ? true : null;
+    return { edge: r.edge, kind: r.kind, label: `${KIND_TITLE[r.kind] || 'Edge'} boundary`, clearanceM: r.clearanceM, requiredM: setbacksKnown ? req : null, defaultM: !setbacksKnown ? req : null, met };
   });
   const dwOff = drivewaysOff(project);
   const dw = deriveDriveway(project, { ignoreOff: true }); // the garage checks below do not depend on the switch
@@ -159,16 +165,25 @@ export function checkSummary(project) {
   const paved = pavedSummary(project); // driveways and roads drawn with the Driveway and road tool, by material
   const drivewayArea = (dwDrawn?.ok ? G.polygonArea(dwDrawn.polygon) / 1e6 : 0) + extraPavedInLotM2(project);
   const open = lotArea > 0 ? Math.max(0, lotArea - cover - drivewayArea) : null;
-  const verdict = !setbacksKnown && st.state !== 'outside' ? 'unknown' : st.state === 'inside' ? 'met' : st.state === 'outside' ? 'not-met' : 'unknown';
+  // The header follows the rows: any row not met is not met; the rows checked all met is met; no row checked is not checked
+  const crossedBoundary = c.rows.some((r) => r.clearanceM < -0.005);
+  const verdict = st.state === 'outside' && (setbacksKnown || crossedBoundary || st.overlapsExisting) ? 'not-met'
+    : !setbacksKnown ? 'unknown'
+      : rows.some((r) => r.met === false) ? 'not-met'
+        : rows.some((r) => r.met === true) ? 'met' : 'unknown'; // a side with no rule reads not checked; the rest decide
   const lines = [];
+  const strataNote = lotStrataNote(lot);
+  if (strataNote) lines.push(strataNote); // a strata lot or common property: the note stays on the Check step
   if (verdict === 'met') lines.push('The home sits inside the setbacks on every boundary.');
   else if (verdict === 'not-met') lines.push(`${st.text} Move or turn the home, or try another design.`);
-  else lines.push(!setbacksKnown ? 'Setbacks not checked yet. Check with council.' : st.text);
+  else lines.push(!setbacksKnown ? (mode === 'default' ? 'Setbacks not checked. No council rule is loaded for this lot, so a default indicative envelope is used. Check with council.' : 'Setbacks not checked. No council rule is loaded for this lot. Check with council.') + (missingInputHint(lot) ? ` ${missingInputHint(lot)}` : '') : 'Setbacks not checked for every boundary. Check with council.');
   // Granny flat or shed: the floor area limit for its own type (60 m2 limit (Housing SEPP), or the council figure) and anything over a limit
   let type = null;
   try { type = typeChecks(project); } catch { type = null; }
   if (type && type.limits) {
-    if (type.limits.label) lines.push(`Floor area ${typeFloorAreaM2(project).toFixed(1)} m2. ${type.limits.label}.`);
+    const faRow = (type.rows || []).find((r) => r.key === 'floorArea');
+    if (type.limits.label) lines.push(`Floor area ${typeFloorAreaM2(project).toFixed(1)} m2. ${type.limits.label}.${faRow ? ` ${faRow.resultText}.` : ''}`);
+    for (const r of (type.rows || []).filter((x) => x.key !== 'floorArea')) lines.push(limitRowLine(r)); // the figure, the measured value and Met or Not met
     for (const ck of type.checks) lines.push(ck.text);
     if (type.limits.ruleSourceText) lines.push(`Rule source: ${type.limits.ruleSourceText}`);
   }
@@ -180,7 +195,7 @@ export function checkSummary(project) {
   if (lot.setbacksDefault) lines.push('Council setbacks could not be loaded for this lot, so a standard indicative envelope was used.');
   lines.push(INDICATIVE);
   return {
-    ok: true, verdict, rows, hasSetbacks: c.hasSetbacks, lotAreaM2: lotArea, coverageM2: cover, coveragePct: lotArea ? (cover / lotArea) * 100 : null,
+    ok: true, verdict, rows, setbackMode: mode, strataNote, hasSetbacks: c.hasSetbacks, lotAreaM2: lotArea, coverageM2: cover, coveragePct: lotArea ? (cover / lotArea) * 100 : null,
     pavedByMaterial: paved.byMaterial, pavedTotalM2: paved.totalM2, openSpaceM2: open, openSpacePct: open != null && lotArea ? (open / lotArea) * 100 : null, garage, driveway, status: setbackStatusLine(project), lines, type,
   };
 }

@@ -16,6 +16,8 @@ import { plainSetbackReason, edgeWords } from '../site/lot-checks.js';
 import { buildingRings, boundaryDims } from '../site/lotplan.js';
 import { driveSiteCard } from './panel-drivepi.js';
 import { siteCredits, INDICATIVE } from '../site/credits.js';
+import { lotAreaM2Of, lotAreaLabel } from '../site/lot-area.js';
+import { lotStrataNote } from '../site/common-property.js';
 
 const LAYER_LABELS = [
   ['boundary', 'Lot boundary'], ['dimensions', 'Boundary lengths'], ['neighbours', 'Neighbouring lots'],
@@ -53,13 +55,14 @@ export function buildSiteSection(ctx) {
     const rows = h('tbody', null,
       fact('Address', lot.address || 'Not stated'),
       fact('Lot and plan', lot.lotLabel),
-      fact('Area', `${lot.areaM2.toLocaleString('en-AU', { maximumFractionDigits: 1 })} m²`),
+      fact('Area', `${Math.round(lotAreaM2Of(lot) ?? lot.areaM2 ?? 0).toLocaleString('en-AU')} m² (${lotAreaLabel(lot).toLowerCase()})`),
       fact('Council', lot.lga || 'Not found'),
       fact('Zone', lot.zoning ? `${lot.zoning.code} ${lot.zoning.name}` : 'Not looked up'),
       crl != null ? fact('Ground RL at lot centre', `${crl.toFixed(2)} m`) : null,
       fact('Street frontage', (lot.frontEdges || []).length ? `${lot.frontEdges.map((i) => { const d = boundaryDims(lot)[i]; return d ? `${edgeWords(lot, i)}, ${d.length} m` : ''; }).filter(Boolean).join('; ')}${lot.cornerLot ? ' (corner lot)' : ''}${lot.frontageConfirmed ? '' : ', not confirmed'}` : 'Not set'));
     const sec = section('Site', h('table', { class: 'ps-table ps-site-facts' }, rows));
     if (!lot.zoning && lot.zoneNote) sec.append(h('p', { class: 'ps-hint' }, lot.zoneNote));
+    if (lotStrataNote(lot)) sec.append(h('p', { class: 'ps-hint', role: 'note', dataset: { ps: 'strata-note' } }, lotStrataNote(lot))); // strata lot or common property: shown for as long as the lot is loaded
     if (lot.zone) sec.append(h('p', { class: 'ps-hint' }, `Coordinates are MGA2020 zone ${lot.zone}, plan up is grid north.`));
 
     sec.append(h('div', { class: 'ps-sec' }, button('Confirm street frontage', () => store.setUI({ view: planView(store.ui.view), frontageEdit: true }), { title: 'Click the edges of your lot that face the street' })));
@@ -196,7 +199,7 @@ export function buildSiteSection(ctx) {
       const why = (lot.setbacksAttempts || []).map((a) => plainSetbackReason(a.reason)).filter(Boolean)[0];
       const kids = [
         h('p', { class: 'ps-hint', role: 'status', dataset: { ps: 'setbacks-none' } }, !buildingRings(store.project).length && (lot.setbacksAttempts || []).some((a) => /storey|height|house|design/i.test(a.reason || '')) ? 'Setbacks appear once a house is placed.' : 'Setbacks not available for this lot, check with council.'),
-        lot.state === 'QLD' && lot.areaM2 > 450 ? h('p', { class: 'ps-hint' }, 'The Queensland default setbacks cover lots up to 450 m². This lot is larger, so check the council planning scheme or the Queensland Housing Code.') : null,
+        lot.state === 'QLD' && (lotAreaM2Of(lot) ?? lot.areaM2) > 450 ? h('p', { class: 'ps-hint' }, 'The Queensland default setbacks cover lots up to 450 m². This lot is larger, so check the council planning scheme or the Queensland Housing Code.') : null,
         why && !/^Setbacks not available/.test(why) ? h('p', { class: 'ps-hint' }, why) : null,
       ].filter(Boolean);
       box.append(...kids);

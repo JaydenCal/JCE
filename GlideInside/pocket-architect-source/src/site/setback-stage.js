@@ -122,6 +122,46 @@ async function computeSetbacksNow(project, lot, { fetchImpl = null, base = null 
   }
 }
 
+
+/**
+ * Write a setback result onto a lot object (the one place this is done: the stage and the export both use it, so the panel and the PDF read the
+ * same resolved setbacks). A default indicative envelope (no council rule loaded, see site/default-setbacks.js) stays while there are still no setbacks.
+ */
+export function applySetbackResult(lot, { setbacks, envelope, key, attempts, error = null, limits = null }) {
+  const keepDefault = !setbacks && lot.setbacksDefault && key != null && Array.isArray(lot.envelope);
+  // A failed or timed out lookup falls back to the default indicative envelope (6 m front, 0.9 m sides, 3 m rear), labelled as not confirmed.
+  const fallback = !setbacks && !keepDefault && error && !(Array.isArray(envelope) && envelope.length >= 3) ? defaultEnvelope(lot) : null;
+  lot.setbacksDefault = keepDefault || !!fallback;
+  lot.setbacks = setbacks;
+  lot.typeLimits = limits; // granny flat and shed limits (building-type.js), kept even when no setbacks could be worked out
+  if (fallback) lot.envelope = fallback;
+  else if (!keepDefault) lot.envelope = envelope;
+  lot.setbacksKey = key;
+  lot.setbacksStatus = setbacks ? 'ok' : error ? 'error' : 'none';
+  lot.setbacksAttempts = setbacks ? [] : (attempts || []).map((a) => ({ basis: a.basis || null, reason: String(a.reason || '').slice(0, 400) }));
+  return lot;
+}
+
+/**
+ * The project with its setbacks resolved, for an export or preview: waits for the council rules when the lot has none yet (or they are stale for the
+ * current design), so the PDF never says "no rule loaded" while the panel, a moment later, says the house meets them. Never throws, never mutates
+ * `project`; returns it unchanged when there is nothing to resolve.
+ */
+export async function ensureSetbacksResolved(project, { fetchImpl = null, base = null, timeoutMs = SETBACK_TIMEOUT_MS } = {}) {
+  try {
+    const lot = project?.site?.lot;
+    if (!lot || commonPropertyInfo(lot) || project.mode === 'commercial') return project;
+    if (!lot.frontageConfirmed || !(lot.frontEdges || []).length) return project;
+    if (customRulesOn(lot) || (lot.source === 'builder' && (lot.setbacks || lot.envelope))) return project;
+    const key = setbackKey(lot, setbackInputsFor(project, lot));
+    if (lot.setbacks && lot.setbacksKey === key) return project; // already resolved for this design
+    if (!lot.setbacks && lot.setbacksKey === key && lot.setbacksStatus === 'none' && !lot.setbacksDefault && !lot.envelope) return project; // resolved: there is no rule
+    const res = await computeSetbacks(project, lot, { fetchImpl, base, timeoutMs });
+    const next = applySetbackResult({ ...lot }, { setbacks: res.setbacks, envelope: res.envelope, key: res.key, attempts: res.attempts, error: res.error || (res.councilNotFound ? `council not found: ${res.councilNotFound}` : null), limits: res.limits || null });
+    return { ...project, site: { ...project.site, lot: next } };
+  } catch { return project; }
+}
+
 /**
  * Keep site.lot.setbacks current. Call once with the store. Recomputes (debounced) whenever the frontage, the lot, the design heights or
  * the typed inputs change, and after undo or redo. Returns { refresh, dispose }.
@@ -158,18 +198,7 @@ export function attachSetbacks(store, { fetchImpl = null, base = null, delayMs =
   function setSilently(setbacks, envelope, key, attempts, error = null, limits = null) {
     const lot = store.project.site?.lot;
     if (!lot) return;
-    // A default indicative envelope (no council rule loaded, see site/default-setbacks.js) stays while there are still no setbacks.
-    const keepDefault = !setbacks && lot.setbacksDefault && key != null && Array.isArray(lot.envelope);
-    // A failed or timed out lookup falls back to the default indicative envelope (6 m front, 0.9 m sides, 3 m rear), labelled as not confirmed.
-    const fallback = !setbacks && !keepDefault && error && !(Array.isArray(envelope) && envelope.length >= 3) ? defaultEnvelope(lot) : null;
-    lot.setbacksDefault = keepDefault || !!fallback;
-    lot.setbacks = setbacks;
-    lot.typeLimits = limits; // granny flat and shed limits (building-type.js), kept even when no setbacks could be worked out
-    if (fallback) lot.envelope = fallback;
-    else if (!keepDefault) lot.envelope = envelope;
-    lot.setbacksKey = key;
-    lot.setbacksStatus = setbacks ? 'ok' : error ? 'error' : 'none';
-    lot.setbacksAttempts = setbacks ? [] : (attempts || []).map((a) => ({ basis: a.basis || null, reason: String(a.reason || '').slice(0, 400) }));
+    applySetbackResult(lot, { setbacks, envelope, key, attempts, error, limits });
     store.emit('project', { label: 'setbacks' });
   }
 

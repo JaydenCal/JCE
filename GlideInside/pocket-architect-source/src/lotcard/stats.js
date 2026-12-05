@@ -5,6 +5,7 @@ import { houseStats } from '../portal/house-stats.js';
 import { lotOf } from '../model/placement.js';
 import { orientedBox } from '../site/lotplan.js';
 import { indoorTotalM2 } from '../ui/schedules.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 const polyArea = (poly) => {
   let a = 0;
@@ -64,7 +65,8 @@ export function lotIdentity(lot) {
   if (!lot) return { heading: '', address: '', pill: '' };
   const sample = !!(lot.demo || lot.lotLabel === 'Sample lot');
   const address = sample ? '' : String(lot.address || '').trim();
-  const area = lot.areaM2 ? ` · ${Math.round(lot.areaM2).toLocaleString('en-AU')} m²` : '';
+  const lotArea = lotAreaM2Of(lot);
+  const area = lotArea ? ` · ${Math.round(lotArea).toLocaleString('en-AU')} m²` : '';
   return { heading: lotHeading(lot), address, pill: sample ? '' : `${address || lot.lotLabel || ''}${area}` };
 }
 
@@ -84,7 +86,7 @@ export function lotSize(lot) {
   if (!lot?.boundary?.length) return null;
   let box = null;
   try { box = orientedBox(hullOf(lot.boundary)); } catch { box = null; }
-  const area = Number.isFinite(lot.areaM2) && lot.areaM2 > 0 ? lot.areaM2 : box ? Math.round((polyArea(lot.boundary) / 1e6) * 10) / 10 : null;
+  const area = lotAreaM2Of(lot) || (box ? Math.round((polyArea(lot.boundary) / 1e6) * 10) / 10 : null);
   if (!area) return null;
   const dims = box ? [box.w, box.d].map((v) => Math.round(v / 100) / 10).sort((a, b) => a - b) : null;
   return { areaM2: area, widthM: dims ? dims[0] : null, depthM: dims ? dims[1] : null };

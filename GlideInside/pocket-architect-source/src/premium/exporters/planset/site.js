@@ -25,6 +25,8 @@ import { drawRoomLabels } from './labels.js';
 import { ownSize } from '../../../portal/house-stats.js';
 import { existingBuildingsOf, EXISTING_LABEL } from '../../../site/existing-buildings.js';
 import { typeChecks } from '../../../site/fit-rear.js';
+import { lotAreaM2Of } from '../../../site/lot-area.js';
+import { commonPropertyInfo, strataLotInfo } from '../../../site/common-property.js';
 
 const typeInfoOf = (project) => { try { return typeChecks(project); } catch { return { limits: null, checks: [], notes: { limitLine: '', sourceLine: '', notes: [] } }; } };
 
@@ -664,7 +666,7 @@ export function drawSite(doc, project, lot, { overAerial = false, turn = true, l
   // Lot label, the largest type that fits the clear space (not over walls, dimensions, the driveway or other labels).
   const lb = lotLabelLines(lot);
   const first = lb.first || (lot.proposed ? 'PROPOSED LOT' : 'LOT');
-  const areaTxt = `${Math.round(lot.areaM2).toLocaleString('en-AU')} m²`;
+  const areaTxt = `${Math.round(lotAreaM2Of(lot) || lot.areaM2 || 0).toLocaleString('en-AU')} m²`;
   const polyS = lot.boundary.map(S);
   const lbb = G.bbox(polyS);
   const hb = hullPoly.length ? G.bbox(hullPoly.map(S)) : null;
@@ -854,13 +856,14 @@ export function drawSite(doc, project, lot, { overAerial = false, turn = true, l
     ['Lot area', areaTxt],
     dimsLot ? ['Frontage / depth', `${dimsLot.frontage.toFixed(2)} / ${dimsLot.depth.toFixed(2)} m`] : null,
     ['House footprint', hb2 ? `${(hb2.w / 1000).toFixed(1)} x ${(hb2.h / 1000).toFixed(1)} m` : 'n/a'],
-    ['Site coverage', lot.areaM2 ? `${((fp / lot.areaM2) * 100).toFixed(1)} %` : 'n/a'],
+    ['Site coverage', lotAreaM2Of(lot) ? `${((fp / lotAreaM2Of(lot)) * 100).toFixed(1)} %` : 'n/a'],
     ['Setbacks F / S / R', [m(sb.front), m(sb.side), m(sb.rear)].map((v) => (typeof v === 'number' ? v.toFixed(2) : 'n/a')).join(' / ') + ' m'],
     gl.interval && gl.stroked ? ['Contours', intervalText(gl.interval)] : null,
     ...(lsrc?.kv || []),
     ground0 ? null : ['Ground levels', 'None for this lot'],
-    ['Setback check', cl.status === 'ok' ? 'Inside setbacks (indicative)' : cl.status === 'breach' ? 'Outside setbacks (indicative)' : 'Setbacks not loaded'],
-    ti.notes.limitLine ? ['Floor area limit', `${ti.notes.limitLine}${ti.checks.some((c) => c.kind === 'floorArea') ? ', not met' : ti.checks.some((c) => c.kind === 'approvalFloorArea') ? ', approval needed' : ''}`] : null,
+    ['Setback check', cl.status === 'ok' ? 'Inside setbacks (indicative)' : cl.status === 'breach' ? 'Outside setbacks (indicative)' : 'Not checked, no council rule loaded'],
+    ti.notes.limitLine ? ['Floor area limit', `${ti.notes.limitLine}${ti.checks.some((c) => c.kind === 'floorArea') ? ', not met' : ti.checks.some((c) => c.kind === 'approvalFloorArea') ? ', approval needed' : ''}${(ti.rows || []).find((r) => r.key === 'floorArea') ? `. Measured ${(ti.rows || []).find((r) => r.key === 'floorArea').measuredText}, ${(ti.rows || []).find((r) => r.key === 'floorArea').resultText}` : ''}`] : null,
+    ...(ti.rows || []).filter((r) => r.key !== 'floorArea').map((r) => [r.label, `${r.limitText}. Measured ${r.measuredText}, ${r.resultText}`]), // distance from the house, lot size and height: the figure, the measured value and the result
   ].filter(Boolean);
   const pavedSum = pavedSummary(project);
   const blocks = [legendBlock({ contours: gl.legend, paved: pavedSum.byMaterial, extra: overlayLegendItems(lot), ...drawnContext(lot), encroach: cl.status === 'breach', existing: exb.length > 0, drivesOff: drivewaysOff(project) })];
@@ -868,6 +871,7 @@ export function drawSite(doc, project, lot, { overAerial = false, turn = true, l
   const notes = ['Boundaries from the cadastre (DCDB), subject to survey.', 'Bearings are grid bearings. Lengths are in metres.', 'Setback lines and dimensions are indicative.', ...(drivewaysOff(project) ? [] : ['Driveway and crossover are typical values.'])];
   if (ti.notes.sourceLine || lot?.setbacks?.ruleSourceText) notes.push(`Rule source: ${[lot?.setbacks?.ruleSourceText, ti.notes.sourceLine].filter(Boolean).join(' ')}`);
   notes.push(...ti.notes.notes);
+  { const cp = commonPropertyInfo(lot); const st = strataLotInfo(lot); if (cp) notes.push(cp.message); else if (st) notes.push(st.message); } // a strata lot or common property: the note stays on the sheet, not only a toast
   if (floor) notes.push('Ground floor layout shown. Boundary distances are the shortest, in metres.');
   notes.push(ground0 ? gl.note : `No ground levels for this lot.${hullPoly.length ? ' Floor level is on an assumed datum.' : ''}`);
   if (overlayLegendItems(lot).length) notes.push('Site constraint overlays are indicative, from open government mapping. Check with council.', ...creditLines(legendEntries(lot)));

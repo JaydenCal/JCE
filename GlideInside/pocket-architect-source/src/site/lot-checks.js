@@ -121,7 +121,8 @@ export function setbackStatusLine(project) {
   }
   const flagged = c.rows.some((r) => r.flagged) || !!lot.setbacks?.flag;
   if (c.status === 'unknown' || !lot.setbacks) {
-    // No per edge rules, but an indicative envelope is loaded: the placement panel checks against it, so the card agrees with it.
+    // No per edge rules, but an indicative envelope is loaded (a design placed against its own envelope): the placement panel checks against it, so the card agrees with it.
+    // (The default indicative envelope has its own branch above and always reads "not confirmed".)
     if (Array.isArray(lot.envelope) && lot.envelope.length >= 3) {
       const chk = checkSetbacks(project);
       if (chk.status === 'ok') return { state: 'inside', text: 'Fits the setbacks' };

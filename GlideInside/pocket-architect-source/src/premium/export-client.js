@@ -98,6 +98,9 @@ export async function runExport(type, project, { api, token, devUnlock = false, 
   // Not entitled at all: say so first (no point asking about the lot or setbacks for a file that cannot be made here).
   if (!(portalServer && api?.portalExportFile) && !token && !devUnlock) throw new ApiError('NOT_ENTITLED', project?.mode === 'commercial' ? 'A Commercial Developer subscription is needed for exports.' : 'Your details are needed first, then exports are free.');
   // The one gate for every plan set export path: no lot or a building over the boundary stops here (ExportBlockedError); setbacks not met ask first.
+  // The council setbacks load asynchronously: wait for them, so the plan set reads the same resolved setbacks as the panel (a PDF that says
+  // "no rule loaded" while the panel says the house meets the setbacks was exported before they arrived).
+  project = await import('../site/setback-stage.js').then((m) => m.ensureSetbacksResolved(project)).catch(() => project);
   const gate = assertExportable(project, type);
   if (gate.warnings.length && !(await confirmWarnings(gate.warnings))) throw new ExportBlockedError('The export was cancelled.', 'EXPORT_CANCELLED');
   const stage = (t) => { try { onStage?.(t); } catch { /* progress is only a label */ } };

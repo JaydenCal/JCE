@@ -13,6 +13,7 @@
 
 export const DEFAULT_SEPARATION_MM = 1800;
 export const ACCESS_PATH_MM = 1000;
+export const NO_HOUSE_DEPTH_MM = 6000; // behind the front setback by a typical house depth when there is no main house yet
 
 const px = (p) => (Array.isArray(p) ? p[0] : p.x);
 const py = (p) => (Array.isArray(p) ? p[1] : p.y);
@@ -128,9 +129,12 @@ export function planRearPlacement(spec) {
   const house = spec.house && spec.house.length >= 3 ? norm(spec.house, F) : null;
   const others = (spec.obstacles || []).filter((o) => o && o.length >= 3).map((o) => norm(o, F));
   const clear = (house ? [house] : []).concat(others); // cleared by the separation
-  const lineV = house ? Math.min(...house.map((p) => p.y)) : -Infinity; // the main house building line (its street face)
   const xs = env.map((p) => p.x); const ys = env.map((p) => p.y);
   const minX = Math.min(...xs); const maxX = Math.max(...xs); const minY = Math.min(...ys); const maxY = Math.max(...ys);
+  // The main house building line (its street face). With no main house yet the line is the front setback plus a sensible depth (a typical house
+  // depth), so a granny flat or shed never goes in the front yard.
+  const noHouseDepth = Number.isFinite(spec.noHouseDepthMm) ? spec.noHouseDepthMm : NO_HOUSE_DEPTH_MM;
+  const lineV = house ? Math.min(...house.map((p) => p.y)) : minY + noHouseDepth;
   const envArea = areaOf(env);
   const step = spec.stepMm || Math.max(100, Math.min(1000, Math.round(Math.sqrt(envArea / 60000) / 50) * 50));
   const lotW = Math.max(...lot.map((p) => p.x)) - Math.min(...lot.map((p) => p.x));

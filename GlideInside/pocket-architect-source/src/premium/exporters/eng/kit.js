@@ -51,6 +51,7 @@ export function clean(s) {
     .normalize('NFC')
     .replace(/[^\x20-\x7e°±²³·©]/g, '')
     .replace(/%%/g, '% %')
+    .replace(/\s*\(\s*\)/g, '') // never an empty bracket pair
     .replace(/\s+/g, ' ')
     .replace(/\bm2\b/g, 'm²')
     .replace(/\bM2\b/g, 'M²')

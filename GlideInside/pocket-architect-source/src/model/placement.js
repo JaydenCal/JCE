@@ -6,6 +6,7 @@
 
 import { primaryFrontEdge, splayEdges } from '../site/frontage.js';
 import * as G from './geometry.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 export const NOT_LOADED = 'Council setbacks are not loaded for this lot.';
 const TOL_MM = 5; // encroachments under 5 mm are rounding noise
@@ -53,10 +54,12 @@ export function sourceLabel(src) {
   if (!src) return null;
   const kind = `${src.basis || ''} ${src.kind || src.type || src.instrument || ''} ${src.dcp || ''}`;
   const clause = src.clause ? `cl ${String(src.clause).replace(/^cl\.?\s+/i, '')}` : null;
+  // Queensland first: "Queensland Housing Code" in a QDC basis text must not read as the NSW Codes SEPP Housing Code
+  if (/MP ?1\.2/i.test(kind)) return ['QDC MP1.2 (default, council planning scheme may vary)', clause].filter(Boolean).join(' ');
+  if (/MP ?1\.1/i.test(kind)) return ['QDC MP1.1 (default, council planning scheme may vary)', clause].filter(Boolean).join(' ');
+  if (/\bqdc\b|queensland development code|queensland housing code/i.test(kind)) return ['QDC default', clause].filter(Boolean).join(' ');
   if (/inland code/i.test(kind)) return ['Codes SEPP Inland Code', clause].filter(Boolean).join(' ');
   if (/sepp|housing code|codes/i.test(kind)) return ['Codes SEPP Housing Code', clause].filter(Boolean).join(' ');
-  if (/MP ?1\.2/i.test(kind)) return ['QDC MP1.2 (default, council planning scheme may vary)', clause].filter(Boolean).join(' ');
-  if (/qdc|queensland development code/i.test(kind)) return ['QDC default', clause].filter(Boolean).join(' ');
   const name = src.dcp || src.name || 'council DCP';
   return [name, clause, src.page && `p${src.page}`].filter(Boolean).join(' ');
 }
@@ -512,7 +515,58 @@ export function houseCentre(project) {
  * that puts the footprint inside the envelope, preferring the one closest to the alignment target. Returns
  * { fits, dx, dy } in mm. When nothing fits it returns the least bad position with fits false and residualM.
  */
-export function suggestPosition(project, align = 'centre') {
+// Convex hull of points (Andrew's monotone chain), for the overlap test against existing buildings.
+function hullPts(points) {
+  const p = points.map((q) => ({ x: q.x, y: q.y })).sort((a, b) => a.x - b.x || a.y - b.y);
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower.at(-2), lower.at(-1), q) <= 0) lower.pop(); lower.push(q); }
+  const upper = [];
+  for (const q of [...p].reverse()) { while (upper.length >= 2 && cross(upper.at(-2), upper.at(-1), q) <= 0) upper.pop(); upper.push(q); }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+/** A convex polygon grown outwards by marginMm: every edge moved out by the margin, adjacent edges meeting at the new corners. */
+function grown(poly, marginMm) {
+  if (!marginMm || poly.length < 3) return poly;
+  const c = G.polygonCentroid(poly);
+  const lines = poly.map((p, i) => {
+    const q = poly[(i + 1) % poly.length];
+    const dx = q.x - p.x; const dy = q.y - p.y; const L = Math.hypot(dx, dy) || 1;
+    let nx = dy / L; let ny = -dx / L;
+    if ((c.x - p.x) * nx + (c.y - p.y) * ny > 0) { nx = -nx; ny = -ny; } // outward
+    return { p: { x: p.x + nx * marginMm, y: p.y + ny * marginMm }, d: { x: dx, y: dy } };
+  });
+  return lines.map((l2, i) => {
+    const l1 = lines[(i + lines.length - 1) % lines.length];
+    const den = l1.d.x * l2.d.y - l1.d.y * l2.d.x;
+    if (Math.abs(den) < 1e-9) return l2.p;
+    const t = ((l2.p.x - l1.p.x) * l2.d.y - (l2.p.y - l1.p.y) * l2.d.x) / den;
+    return { x: l1.p.x + l1.d.x * t, y: l1.p.y + l1.d.y * t };
+  });
+}
+
+/** True when two convex polygons overlap (separating axis test). */
+export function convexPolysOverlap(a, b) {
+  for (const poly of [a, b]) {
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i]; const q = poly[(i + 1) % poly.length];
+      const nx = q.y - p.y; const ny = p.x - q.x;
+      let minA = Infinity; let maxA = -Infinity; let minB = Infinity; let maxB = -Infinity;
+      for (const v of a) { const d = v.x * nx + v.y * ny; if (d < minA) minA = d; if (d > maxA) maxA = d; }
+      for (const v of b) { const d = v.x * nx + v.y * ny; if (d < minB) minB = d; if (d > maxB) maxB = d; }
+      if (maxA < minB || maxB < minA) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * suggestPosition(project, align, { avoid: [polygon], avoidMarginMm }): the move that puts the building inside the envelope. `avoid` lists the existing
+ * buildings (plan mm polygons): a position that touches one, or comes within the margin of it, is never offered.
+ */
+export function suggestPosition(project, align = 'centre', { avoid = [], avoidMarginMm = 0 } = {}) {
   const lot = lotOf(project);
   const fp = footprint(project);
   if (!lot || !fp) return { ok: false, reason: lot ? 'no_building' : 'no_lot' };
@@ -540,11 +594,17 @@ export function suggestPosition(project, align = 'centre') {
   const ny = Math.floor((ebb.h - fbb.h) / step);
   let best = null;
   let bestWorst = null;
+  let blocked = false;
+  const avoidPolys = (avoid || []).filter((o) => Array.isArray(o) && o.length >= 3).map((o) => grown(hullPts(o), avoidMarginMm));
   const move = (pts, dx, dy) => pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
   for (let i = Math.min(0, nx); i <= Math.max(0, nx) + 1; i++) {
     for (let j = Math.min(0, ny); j <= Math.max(0, ny) + 1; j++) {
       const dx = roundMm(dx0 + i * step);
       const dy = roundMm(dy0 + j * step);
+      if (avoidPolys.length) {
+        const h = hullPts(move(fp.points, dx, dy));
+        if (h.length >= 3 && avoidPolys.some((o) => convexPolysOverlap(h, o))) { blocked = true; continue; } // over (or too close to) an existing building
+      }
       const worst = worstEncroachment(move(fp.points, dx, dy), fp.solids.map((s) => move(s, dx, dy)), env.polygon);
       if (worst <= TOL_MM) {
         const c = crit(dx, dy);
@@ -553,7 +613,7 @@ export function suggestPosition(project, align = 'centre') {
     }
   }
   if (best) return { ok: true, fits: true, dx: best.dx, dy: best.dy, align };
-  return { ok: true, fits: false, dx: bestWorst?.dx ?? 0, dy: bestWorst?.dy ?? 0, residualM: m(bestWorst?.worst ?? 0), align };
+  return { ok: true, fits: false, dx: bestWorst?.dx ?? 0, dy: bestWorst?.dy ?? 0, residualM: m(bestWorst?.worst ?? 0), align, ...(blocked ? { blockedByExisting: true } : {}) };
 }
 
 // Fall across the lot -----------------------------------------------------------------------------------------------
@@ -639,7 +699,7 @@ export function fallAcross(project) {
 /** Lot area, frontage and depth in metres from the boundary (frontage from the first front edge). */
 export function lotDimensions(lot) {
   const b = lot.boundary;
-  const area = finite(lot.areaM2) ? lot.areaM2 : G.polygonArea(b) / 1e6;
+  const area = lotAreaM2Of(lot) ?? (finite(lot.areaM2) ? lot.areaM2 : G.polygonArea(b) / 1e6);
   const edges = classifyEdges(lot);
   const front = primaryFront(edges);
   if (!front) {

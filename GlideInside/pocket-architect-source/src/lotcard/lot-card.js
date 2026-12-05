@@ -20,6 +20,7 @@ import { canMoveHouse, onHouse, turnAngle } from '../editor2d/tool-movehouse.js'
 import { ringOf } from '../editor2d/draw-lotplan.js';
 import { buildingRings, buildingHull } from '../site/lotplan.js';
 import { setbackStatusLine } from '../site/lot-checks.js';
+import { lotStrataNote } from '../site/common-property.js';
 import { SCHEMES, effectiveSchemeId, schemeById, schemeLine, schemeColours } from '../model/colour-schemes.js';
 import { cardStats, lotHeading, lotLine, lotIdentity, hasBuilding } from './stats.js';
 import { designsFor, currentIndex, pagerText, stepIndex } from './designs.js';
@@ -76,10 +77,11 @@ export function createLotCard({ store, host, viewerHost = host, catalogue = null
   const fit = E('lc-fit', 'div', { role: 'status', 'aria-live': 'polite', dataset: { ps: 'lc-fit' } });
   const zoneNote = E('lc-zone', 'div', { role: 'note', hidden: true, dataset: { ps: 'lc-zone-note' } });
   const contoursNote = E('lc-zone', 'div', { role: 'status', hidden: true, dataset: { ps: 'lc-contours-note' } });
+  const strataNote = E('lc-zone', 'div', { role: 'note', hidden: true, dataset: { ps: 'lc-strata-note' } }); // strata lot or common property: always shown on the card, not only as a toast
   const more = h('button', { class: 'lc-more', type: 'button', 'aria-expanded': 'false', onclick: () => { card.classList.toggle('is-open'); more.setAttribute('aria-expanded', String(card.classList.contains('is-open'))); sizeInset(); } }, 'Details');
   const tabsEl = E('lc-tabs', 'div', { role: 'tablist', 'aria-label': 'Rooms', dataset: { ps: 'lc-tabs' } });
   const body = E('lc-body', 'div', null, stats, E('lc-sp', 'div', null, E('lc-k', 'span', null, 'Colours'), chips), E('lc-sp lc-sp-rooms', 'div', null, E('lc-k', 'span', null, 'Rooms'), tabsEl), E('lc-acts', 'div', null, bWalk, bEdit, E('lc-links', 'span', null, bPdf, E('lc-dotsep', 'span', { 'aria-hidden': 'true' }, '\u00b7'), bPdfH)), sendRow, fit, zoneNote);
-  body.append(contoursNote);
+  body.append(contoursNote, strataNote);
   const MINK = 'ps.lotcard.min';
   let isMin = false; try { isMin = localStorage.getItem(MINK) === '1'; } catch { isMin = false; }
   const minBtn = h('button', { class: 'lc-min', type: 'button', dataset: { ps: 'lc-minimise' }, onclick: () => { isMin = !card.classList.contains('is-min'); card.classList.toggle('is-min', isMin); paintMin(); try { localStorage.setItem(MINK, isMin ? '1' : '0'); } catch { /* storage blocked */ } try { sizeInset(); } catch { /* not ready */ } } });
@@ -536,6 +538,9 @@ export function createLotCard({ store, host, viewerHost = host, catalogue = null
     const zn = zoneDwellingNote(lot);
     zoneNote.hidden = !zn;
     zoneNote.textContent = zn;
+    const sn = lotStrataNote(lot);
+    strataNote.hidden = !sn;
+    strataNote.textContent = sn;
     const cs = store.ui.contoursState;
     contoursNote.hidden = !cs;
     contoursNote.textContent = cs ? (cs === 'retrying' ? 'Contours are still loading. Trying again in the background.' : 'Contours are still loading.') : '';

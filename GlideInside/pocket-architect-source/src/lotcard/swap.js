@@ -75,7 +75,7 @@ export function swapHouse(store, house, { id = null, name = '' } = {}) {
     if (turnedDeg) p.placedHouse.turnedToFit = Math.round(turnedDeg); // turned off square to the street so it fits this lot
     // A granny flat or a shed goes in the rear yard, behind the main house, by the rules for its own type (site/fit-rear.js)
     try {
-      if (p.site?.lot?.envelope && buildingTypeOf(p) !== 'dwelling') {
+      if (buildingTypeOf(p) !== 'dwelling') {
         const f = fitRearBuilding(p);
         if (f.ok && f.fits) {
           if (f.rotateDeg) rotateHouse(p, f.rotateDeg, houseCentre(p));
@@ -83,6 +83,28 @@ export function swapHouse(store, house, { id = null, name = '' } = {}) {
           settleSiteItems(p);
           delete p.placedHouse.tooBig;
           p.placedHouse.rearYard = true;
+        } else if (f.ok && f.largestRect) {
+          // Nothing this size fits behind the house: it still goes in the clear space behind the house (never the front yard or over the existing
+          // house, where the street pose would leave it) and the card reads "Too big for this block".
+          const box = buildingHull(p);
+          if (box.length >= 3) {
+            const c = G.polygonCentroid(box);
+            const lot = lotOf(p);
+            const front = lot.frontEdges?.length ? { a: lot.boundary[lot.frontEdges[0]], b: lot.boundary[(lot.frontEdges[0] + 1) % lot.boundary.length] } : null;
+            if (front) {
+              const L = Math.hypot(front.b.x - front.a.x, front.b.y - front.a.y) || 1;
+              const u = { x: (front.b.x - front.a.x) / L, y: (front.b.y - front.a.y) / L };
+              let v = { x: -u.y, y: u.x };
+              const cc = G.polygonCentroid(lot.boundary);
+              if ((cc.x - front.a.x) * v.x + (cc.y - front.a.y) * v.y < 0) v = { x: -v.x, y: -v.y };
+              const r = f.largestRect;
+              const tu = r.uMm + r.widthMm / 2; const tv = r.vMm + r.depthMm / 2;
+              const target = { x: front.a.x + tu * u.x + tv * v.x, y: front.a.y + tu * u.y + tv * v.y };
+              translateHouse(p, Math.round(target.x - c.x), Math.round(target.y - c.y));
+              settleSiteItems(p);
+              p.placedHouse.tooBig = true;
+            }
+          }
         }
       }
     } catch { /* the pose from autoPose stands */ }

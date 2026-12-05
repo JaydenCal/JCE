@@ -225,3 +225,40 @@ export function planSetNotes(limits, checks = []) {
   if (limits.under450) notes.push(UNDER_450_POPUP);
   return { limitLine: limits.label || '', sourceLine: limits.ruleSourceText || '', notes };
 }
+
+/**
+ * The limits as a schedule: one row per limit the rule set holds, each with the figure, the measured value and Met or Not met.
+ * [{ key, label, limitText, measuredText, met: true | false | null, resultText, source }]. met is null when it cannot be measured yet
+ * (no main house to measure the distance from). Used by the Check step and the PDF schedule (the figure is always shown, never only the rule name).
+ */
+export function limitRows(limits, actual = {}) {
+  if (!limits) return [];
+  const rows = [];
+  const word = typeWord(limits.buildingType);
+  const row = (key, label, limitText, measured, unit, met, rule) => {
+    const measuredText = isNum(measured) ? `${fmtNum(measured)} ${unit}` : 'not measured';
+    const resultText = met === true ? 'Met' : met === false ? 'Not met' : 'Not checked';
+    rows.push({ key, label, limitText, measuredText, met, resultText, source: rule ? sourceText(rule) : '' });
+  };
+  if (isNum(limits.floorAreaMaxM2)) {
+    const adv = limits.advisoryFloorArea;
+    const rule = limits.floorAreaRule || null;
+    row('floorArea', adv ? 'Floor area without approval' : 'Floor area', `not more than ${fmtNum(limits.floorAreaMaxM2)} m2`, actual.floorAreaM2, 'm2',
+      isNum(actual.floorAreaM2) ? actual.floorAreaM2 <= limits.floorAreaMaxM2 + 0.05 : null, rule);
+    if (!rule && limits.floorAreaDefault) rows[rows.length - 1].source = `Default limit, no confirmed council figure. Check with council`;
+  }
+  if (isNum(limits.maxDistanceFromHouseM)) {
+    row('distance', `Distance of the ${word} from the house`, `not more than ${fmtNum(limits.maxDistanceFromHouseM)} m`, actual.distanceFromHouseM, 'm',
+      isNum(actual.distanceFromHouseM) ? actual.distanceFromHouseM <= limits.maxDistanceFromHouseM + 0.05 : null, limits.distanceRule);
+  }
+  if (isNum(limits.lotAreaMinM2)) {
+    row('lot', 'Lot area', `at least ${fmtNum(limits.lotAreaMinM2)} m2`, actual.lotAreaM2, 'm2', isNum(actual.lotAreaM2) ? actual.lotAreaM2 >= limits.lotAreaMinM2 : null, limits.lotRule);
+  }
+  if (isNum(limits.heightMaxM)) {
+    row('height', 'Height', `not more than ${fmtNum(limits.heightMaxM)} m`, actual.heightM, 'm', isNum(actual.heightM) ? actual.heightM <= limits.heightMaxM + 0.05 : null, limits.heightRule);
+  }
+  return rows;
+}
+
+/** One plain line per limit row: "Distance of the granny flat from the house: 12.4 m, limit not more than 20 m. Met." */
+export const limitRowLine = (r) => `${r.label}: ${r.measuredText}, limit ${r.limitText}. ${r.resultText}.`;

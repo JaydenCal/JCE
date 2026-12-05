@@ -11,8 +11,10 @@ import { buildingHull, orientedBox } from './lotplan.js';
 import { existingBuildingsOf } from './existing-buildings.js';
 import { planRearPlacement, polyDistance, largestDesignThatFits, DEFAULT_SEPARATION_MM } from './granny-placement.js';
 import { buildingTypeOf } from './building-type-of.js';
-import { limitChecks, planSetNotes, typeWord } from './building-type.js';
+import { limitChecks, planSetNotes, typeWord, limitRows } from './building-type.js';
+import { lotAreaM2Of } from './lot-area.js';
 import { lotChecks } from './lot-checks.js';
+import { defaultEnvelope } from './default-setbacks.js';
 
 /** Floor area in m2 of the enclosed ground floor rooms (decks, patios, carports and garages are not counted), as granny-sizes.js floorAreaM2. */
 export function floorAreaM2(project) {
@@ -48,14 +50,16 @@ export function fitRearBuilding(project, { designs = null } = {}) {
   if (!lot) return { ok: false, reason: 'no_lot', message: 'No lot is loaded for this design.' };
   const hull = buildingHull(project);
   if (hull.length < 3) return { ok: false, reason: 'no_building', message: 'There is no building on the plan to position.' };
-  if (!Array.isArray(lot.envelope) || lot.envelope.length < 3) return { ok: false, reason: 'setbacks_not_loaded', message: 'The setbacks are not loaded for this lot, so the spot cannot be worked out.' };
+  // No council envelope yet: the default indicative envelope keeps the building inside the lot, and the main house position still keeps it behind the house.
+  const envelope = Array.isArray(lot.envelope) && lot.envelope.length >= 3 ? lot.envelope : defaultEnvelope(lot);
+  if (!Array.isArray(envelope) || envelope.length < 3) return { ok: false, reason: 'setbacks_not_loaded', message: 'The setbacks are not loaded for this lot, so the spot cannot be worked out.' };
   const front = primaryFront(classifyEdges(lot)) || classifyEdges(lot).find((e) => e.kind === 'secondaryFront');
   if (!front) return { ok: false, reason: 'no_frontage', message: 'The street frontage is not set for this lot.' };
   const box = orientedBox(hull);
   const limits = limitsOf(project);
   const { house, others } = mainHouseOf(project);
   const res = planRearPlacement({
-    boundary: lot.boundary, envelope: lot.envelope, frontEdge: { a: front.a, b: front.b }, house, obstacles: others,
+    boundary: lot.boundary, envelope, frontEdge: { a: front.a, b: front.b }, house, obstacles: others,
     widthMm: box.w, depthMm: box.d, separationMm: limits?.separationM != null ? limits.separationM * 1000 : DEFAULT_SEPARATION_MM,
     maxDistanceFromHouseMm: limits?.maxDistanceFromHouseM != null ? limits.maxDistanceFromHouseM * 1000 : null, floorAreaMaxM2: limits?.floorAreaMaxM2 ?? null,
   });
@@ -97,16 +101,16 @@ function designDims(d) {
 export function typeChecks(project) {
   const bt = buildingTypeOf(project);
   const limits = bt === 'dwelling' ? null : limitsOf(project);
-  if (!limits) return { buildingType: bt, limits: null, checks: [], popups: [], notes: { limitLine: '', sourceLine: '', notes: [] } };
+  if (!limits) return { buildingType: bt, limits: null, checks: [], popups: [], rows: [], notes: { limitLine: '', sourceLine: '', notes: [] } };
   const lot = lotOf(project);
   const hull = buildingHull(project);
   const { house } = mainHouseOf(project);
-  const actual = { floorAreaM2: floorAreaM2(project), lotAreaM2: lot?.areaM2 ?? null };
+  const actual = { floorAreaM2: floorAreaM2(project), lotAreaM2: lot ? lotAreaM2Of(lot) : null };
   if (house && hull.length >= 3) actual.distanceFromHouseM = polyDistance(rect(hull), rect(house)) / 1000;
   const lc = lot ? lotChecks(project) : { messages: [] };
   const source = lot?.setbacks?.ruleSourceText || lot?.setbacks?.basis || '';
   actual.setbackShortM = lc.messages.filter((m) => m.kind === 'envelope').map((m) => ({ side: m.text.replace(/^.* at the /, '').replace(/, check with council\.$/, ''), shortByM: m.shortByM, ruleName: source ? `${typeWord(bt)} setbacks, ${source.slice(0, 120)}` : '' }));
   const checks = limitChecks(limits, actual);
   const popups = [...limits.popups, ...checks.map((c) => ({ id: `limit-${c.kind}`, text: c.text, offers: c.offers }))];
-  return { buildingType: bt, limits, checks, popups, notes: planSetNotes(limits, checks) };
+  return { buildingType: bt, limits, checks, popups, notes: planSetNotes(limits, checks), rows: limitRows(limits, actual) };
 }

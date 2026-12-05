@@ -41,6 +41,7 @@ import { sectionScaleOf } from './commercial-sections.js';
 import { viewTargets } from './commercial-targets.js';
 import { pavementModel } from '../../../commercial/catalogue/pavements/logic.js';
 import { hasUpperPlans, upperScaleOf } from './commercial-upper.js';
+import { lotAreaM2Of } from '../../../site/lot-area.js';
 
 export const COMMERCIAL_SHEETS = COMMERCIAL_SHEET_LIST;
 
@@ -1120,7 +1121,7 @@ export function drawLayout(doc, model) {
     field.addBox(box);
   }
   const lotFirst = lot.lotNumber ? `${lot.proposed ? 'PROPOSED LOT' : 'LOT'} ${lot.lotNumber}` : 'SUBJECT LOT';
-  const lotAspace = `${Math.round(lot.areaM2 || G.polygonArea(lot.boundary) / 1e6).toLocaleString('en-AU')} m²`;
+  const lotAspace = `${Math.round(lotAreaM2Of(lot) || lot.areaM2 || G.polygonArea(lot.boundary) / 1e6).toLocaleString('en-AU')} m²`;
   const lp = lot.boundary.map(T);
   const lb = G.bbox(lp);
   const lotCands = [];

@@ -148,6 +148,12 @@ test('check it: a plain language summary with distances, coverage, open space, g
   const store = lotStore();
   const row = (await homes(store)).find((r) => r.id === 'house_single');
   await placeBest(store, row.design);
+  // No council rule loads in this test, so the default indicative envelope stands in: the rows read not checked (fix 13), never Met
+  const none = checkSummary(store.project);
+  assert.equal(none.verdict, 'unknown');
+  assert.ok(none.rows.every((r) => r.met === null));
+  const lot = store.project.site.lot; // the rules arrive: the same check now reads against them
+  lot.setbacks = { front: 6, side: 0.9, rear: 3 }; lot.setbacksDefault = false;
   const s = checkSummary(store.project);
   assert.equal(s.verdict, 'met');
   assert.ok(s.rows.length >= 3 && s.rows.every((r) => typeof r.clearanceM === 'number' && r.met !== false));

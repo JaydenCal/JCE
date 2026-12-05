@@ -12,6 +12,7 @@ import { ensureFlowAerial } from './flow-aerial.js';
 import { createProgressBar } from '../ui/load-progress.js';
 import { withDeadline, RUN_TIMEOUT_MS } from '../site/load-steps.js';
 import { lotMapSvg, frontageM, aerialOf, setbacksText } from './lot-map.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 // ?sample=1 on the app link opens the sample lot once, as the "Try a sample lot" button does (used by the website's "Load a sample lot" links).
 let sampleLinkUsed = false;
@@ -173,7 +174,7 @@ export function mountLotStep(ctx, { extra = null, sampleOptions = { commercial: 
       lot.address ? h('div', { class: 'gf-note', style: { margin: '2px 0 10px' } }, lot.address) : null,
       map,
       h('div', { class: 'gf-stats' },
-        stat(`${fmt(lot.areaM2)} m2`, 'Lot area'),
+        stat(`${fmt(lotAreaM2Of(lot) ?? lot.areaM2)} m2`, 'Lot area'),
         stat(fr == null ? 'n/a' : `${fmt(fr, 1)} m`, 'Street frontage'),
         stat(zoneText(lot), 'Zone')),
       h('p', { class: 'gf-note', dataset: { ps: 'flow-setbacks' } }, h('strong', null, 'Setbacks: '), sb),

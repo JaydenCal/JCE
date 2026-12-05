@@ -3,6 +3,7 @@
 // (plan x / 1000 = world X, plan y / 1000 = world Z).
 
 import { terrainAt } from '../site/model.js';
+import { lotAreaM2Of } from '../site/lot-area.js';
 
 export const PAD_MARGIN_M = 1.0; // level pad beyond the footprint
 export const BATTER_RUN = 3; // batter slope 1 vertical to 3 horizontal
@@ -318,7 +319,7 @@ export function siteLabels(lot) {
   const lines = [];
   if (lot.lotNumber) lines.push(`Lot ${lot.lotNumber}`);
   if (lot.planLabel) lines.push(lot.planLabel);
-  if (Number.isFinite(lot.areaM2)) lines.push(`${Math.round(lot.areaM2).toLocaleString('en-AU')} m²`);
+  if (lotAreaM2Of(lot)) lines.push(`${Math.round(lotAreaM2Of(lot)).toLocaleString('en-AU')} m²`);
   if (lines.length) out.push({ kind: 'lot', lines, x: c.x, y: c.y });
   for (const n of lot.neighbours || []) {
     if (n.isRoad || !n.ring?.length || !n.lotNumber) continue;

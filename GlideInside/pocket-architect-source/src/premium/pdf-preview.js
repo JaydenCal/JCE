@@ -257,7 +257,9 @@ export function openPdfPreview({ layer, project, store = null, config = {}, cata
         imageLoaded = true;
       }
       if (stale()) return { pages: 0, status: 'closed' };
-      const payload = exportPayload(current());
+      const resolved = hooks.buildPdf ? current() : await import('../site/setback-stage.js').then((m) => m.ensureSetbacksResolved(current())).catch(() => current()); // setbacks resolved, as the panel has them
+      if (stale()) return { pages: 0, status: 'closed' };
+      const payload = exportPayload(resolved);
       // Progress per sheet while the sheets are drawn (not only while they are rasterised), and a turn for the page between sheets so it stays alive.
       const onSheet = async ({ n, total, phase }) => {
         if (stale()) throw Object.assign(new Error('stale'), { stale: true });

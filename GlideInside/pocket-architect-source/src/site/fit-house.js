@@ -12,6 +12,9 @@ import { lotChecks, edgeWords } from './lot-checks.js';
 import { autoPose } from '../portal/auto-place.js';
 import { buildingTypeOf } from './building-type-of.js';
 import { fitRearBuilding } from './fit-rear.js';
+import { existingBuildingsOf } from './existing-buildings.js';
+
+const EXISTING_CLEAR_MM = 1800; // the clear distance kept from an existing building (the separation used for a granny flat)
 
 const norm90 = (d) => ((((d + 45) % 90) + 90) % 90) - 45; // -45..45
 
@@ -25,7 +28,7 @@ const sideNames = (lot) => {
 function trial(project, rotateDeg) {
   const p = structuredClone(project);
   if (rotateDeg) rotateHouse(p, rotateDeg, houseCentre(p));
-  const s = suggestPosition(p, 'centre');
+  const s = suggestPosition(p, 'centre', { avoid: existingBuildingsOf(project).map((e) => e.poly), avoidMarginMm: EXISTING_CLEAR_MM }); // existing buildings are obstacles
   return { p, s };
 }
 
@@ -33,10 +36,8 @@ export function fitHouse(project, opts = {}) {
   const lot = lotOf(project);
   if (!lot) return { ok: false, reason: 'no_lot', message: 'No lot is loaded for this design.' };
   // A granny flat or a shed goes in the rear yard, behind the main house, by the rules for its own type (fit-rear.js).
-  if (lot.envelope && buildingTypeOf(project) !== 'dwelling') {
-    const r = fitRearBuilding(project, opts);
-    if (r.ok || r.reason !== 'no_frontage') return r;
-  }
+  // It never falls through to the house search: that one centres the building in the envelope, which is the front yard or over the existing house.
+  if (buildingTypeOf(project) !== 'dwelling') return fitRearBuilding(project, opts);
   if (!lot.setbacks && !lot.envelope) return { ok: false, reason: 'setbacks_not_loaded', message: `${NOT_LOADED} I can still move or rotate the house, but I will not make any setback claims.` };
   const hull = buildingHull(project);
   if (hull.length < 3) return { ok: false, reason: 'no_building', message: 'There is no building on the plan to position.' };
@@ -70,6 +71,7 @@ export function fitHouse(project, opts = {}) {
     if (s.fits && deg === 0) break; // as drawn is best
   }
   if (!best) return { ok: false, reason: 'no_envelope', message: 'The setback envelope is not available for this lot shape.' };
+  if (!best.s.fits && best.s.blockedByExisting) return { ok: true, fits: false, shortfalls: [], blockedByExisting: true, message: 'There is no spot inside the setbacks that is clear of the existing building for this house. Try a smaller design, or move the existing building if it is drawn in the wrong place. Check with council.' };
   const mm = (v) => `${(Math.abs(v) / 1000).toFixed(2)} m`;
   if (best.s.fits) {
     const move = `${mm(best.s.dx)} ${best.s.dx >= 0 ? 'east' : 'west'} and ${mm(best.s.dy)} ${best.s.dy >= 0 ? 'south' : 'north'}`;

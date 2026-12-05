@@ -111,6 +111,7 @@ const cladNote = (t) => { const f = t?.building?.def?.wallFinish ? t.building.de
 // Owner rule (30/11/2026): all plan set text black. blackInk lives in the shared eng kit so the engineering plan set uses it too.
 export { BLACK_TEXT, blackInk } from '../eng/kit.js';
 import { blackInk } from '../eng/kit.js';
+import { lotAreaM2Of } from '../../../site/lot-area.js';
 
 function withoutScales(JsPDF) {
   function PreviewPDF(...args) {
@@ -231,8 +232,8 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
       let r = null;
       if (s.id === 'cover') {
         const z = siteLot.zoning ? [siteLot.zoning.code && `Zone ${siteLot.zoning.code}`, siteLot.zoning.name].filter(Boolean).join(' ') : '';
-        drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, notes: sheetNotes(shedNotes(), siteLot, { aerialShown: !!locality.aerial, aerial: locality.aerial }), lotLine: [siteLot.lga, z, siteLot.areaM2 && `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   '), thumbnail: shedThumbnail(cmodel), index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
-        strip = { ...strip, subtitle: 'Shed or outbuilding plans', kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`]], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
+        drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, notes: sheetNotes(shedNotes(), siteLot, { aerialShown: !!locality.aerial, aerial: locality.aerial }), lotLine: [siteLot.lga, z, siteLot.areaM2 && `${Math.round(lotAreaM2Of(siteLot) || siteLot.areaM2 || 0).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   '), thumbnail: shedThumbnail(cmodel), index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
+        strip = { ...strip, subtitle: 'Shed or outbuilding plans', kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(lotAreaM2Of(siteLot) || siteLot.areaM2 || 0).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`]], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
       } else if (s.id === 'site' || s.id === 'siteclean') {
         const over = s.id === 'site' && siteAerial ? aerialUnder(doc, siteAerial, siteView(wp, siteLot, { turn: false }).T) : false;
         Object.assign(facts, drawSite(doc, wp, siteLot, { levels, overAerial: over, turn: !over, floor: s.id === 'siteclean' }));
@@ -251,8 +252,8 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
       let r = null;
       if (s.id === 'cover') {
         const z = siteLot.zoning ? [siteLot.zoning.code && `Zone ${siteLot.zoning.code}`, siteLot.zoning.name].filter(Boolean).join(' ') : '';
-        drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, notes: sheetNotes([...(zoneMismatch(siteLot) ? [`${RESIDENTIAL_NOTE}.`] : []), ...commercialNotes(cmodel.stats)], siteLot, { aerialShown: !!locality.aerial, aerial: locality.aerial }), lotLine: [siteLot.lga, z, siteLot.areaM2 && `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   '), thumbnail: coverThumbnail(cmodel), index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
-        strip = { ...strip, subtitle: cap1(layoutKind(cmodel.stats)), kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`], ...(cmodel.stats.units ? [['Units', String(cmodel.stats.units)]] : [])], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
+        drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, notes: sheetNotes([...(zoneMismatch(siteLot) ? [`${RESIDENTIAL_NOTE}.`] : []), ...commercialNotes(cmodel.stats)], siteLot, { aerialShown: !!locality.aerial, aerial: locality.aerial }), lotLine: [siteLot.lga, z, siteLot.areaM2 && `${Math.round(lotAreaM2Of(siteLot) || siteLot.areaM2 || 0).toLocaleString('en-AU')} m²`].filter(Boolean).join('   |   '), thumbnail: coverThumbnail(cmodel), index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
+        strip = { ...strip, subtitle: cap1(layoutKind(cmodel.stats)), kvTitle: 'SITE DATA', kv: [['Lot area', `${Math.round(lotAreaM2Of(siteLot) || siteLot.areaM2 || 0).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`], ...(cmodel.stats.units ? [['Units', String(cmodel.stats.units)]] : [])], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
       } else {
         if (s.id === 'existing') r = drawExisting(doc, wp, siteLot, { aerial: locality.siteAerial || locality.aerial || null, levels });
         else if (s.id === 'existingclean') r = drawExisting(doc, wp, siteLot, { aerial: null, levels, clean: true });
@@ -267,7 +268,7 @@ export async function exportPlanSet({ project, lot = null, kind: kindIn = 'site'
       }
     } else if (s.id === 'cover') {
       drawCover(doc, { views3d: v3, terms, project: wp, lot: siteLot, locality, projectTitle: title, address, lotDp, builderName: builder, dateStr, catalogue, index: sheets.map((x) => ({ no: x.no, title: x.title, scale: x.scale })) });
-      strip = { ...strip, subtitle: kind === 'site' ? 'Site plan and house plan' : 'House plan', kvTitle: 'SITE DATA', kv: siteLot ? [['Lot area', `${Math.round(siteLot.areaM2).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`]] : [], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
+      strip = { ...strip, subtitle: kind === 'site' ? 'Site plan and house plan' : 'House plan', kvTitle: 'SITE DATA', kv: siteLot ? [['Lot area', `${Math.round(lotAreaM2Of(siteLot) || siteLot.areaM2 || 0).toLocaleString('en-AU')} m²`], ['Locality scale', `1:${localityScale(siteLot, locality.aerial)} @ A3`]] : [], notes: ['Concept only, for discussion.', 'Boundaries are from the cadastre and are not a survey.'] };
     } else if (s.id === 'site' || s.id === 'siteclean') {
       // C100A is drawn with no aerial image: white sheet, cadastre and linework only. C100 goes over the washed aerial with red boundaries.
       const over = s.id === 'site' && siteAerial ? aerialUnder(doc, siteAerial, siteView(wp, siteLot, { turn: false }).T) : false;

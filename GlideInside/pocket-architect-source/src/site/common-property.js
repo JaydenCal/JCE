@@ -45,8 +45,17 @@ export function strataLotInfo(lot) {
   if (String(lot.state || '').toUpperCase() !== 'NSW') return null;
   const p = plan(lot);
   const label = String(lot.lotLabel || '').toUpperCase();
-  const planType = (p.match(/^([A-Z]{2,4})\s?\d/) || label.match(/\b(SP)\s?\d/) || [])[1] || '';
-  return planType === 'SP' ? { kind: 'nsw-strata-lot', plan: p || (label.match(/\bSP\s?\d+[A-Z]?/) || [''])[0], message: STRATA_LOT_MESSAGE } : null;
+  const lp = String(lot.lotPlan || '').toUpperCase(); // lotidstring as the NSW cadastre gives it: '12//SP86886'
+  const planType = (p.match(/^([A-Z]{2,4})\s?\d/) || label.match(/\b(SP)\s?\d/) || lp.match(/\/(SP)\s?\d/) || [])[1] || '';
+  return planType === 'SP' ? { kind: 'nsw-strata-lot', plan: p || (label.match(/\bSP\s?\d+[A-Z]?/) || lp.match(/SP\s?\d+[A-Z]?/) || [''])[0], message: STRATA_LOT_MESSAGE } : null;
 }
 
 export const isCommonProperty = (lot) => !!commonPropertyInfo(lot);
+
+/** The persistent note for a strata lot or shared common property (lot card, Check step, site panel, PDF), or ''. Never only a toast. */
+export function lotStrataNote(lot) {
+  const cp = commonPropertyInfo(lot);
+  if (cp) return cp.message;
+  const st = strataLotInfo(lot);
+  return st ? st.message : '';
+}

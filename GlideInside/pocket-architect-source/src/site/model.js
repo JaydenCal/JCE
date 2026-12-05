@@ -79,6 +79,7 @@ export function buildSiteLot({ lot, aerialMeta = null, aerialKey = null, aerialW
     lotLabel: lot.lot.lotLabel,
     lotNumber: lot.lot.lotNumber,
     planLabel: lot.lot.planLabel,
+    lotPlan: lot.lot.lotPlan || '',
     areaM2: lot.lot.areaM2,
     registeredAreaM2: lot.lot.registeredAreaM2 ?? null,
     lga: lot.lga || '',
